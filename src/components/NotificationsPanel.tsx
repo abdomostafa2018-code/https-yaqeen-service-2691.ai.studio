@@ -14,6 +14,7 @@ import {
   RotateCcw,
   RefreshCw,
   Sparkles,
+  Download,
 } from 'lucide-react';
 import type { CalculationMethodId, CityInfo, NotificationSettings, PrayerKey } from '../types';
 import { CALCULATION_METHODS, CITIES, PRAYER_LABELS } from '../utils/prayerTimes';
@@ -854,6 +855,51 @@ export function NotificationsPanel({
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>التحقق من وجود تحديث الآن</span>
                   </button>
+                </div>
+              </section>
+
+              {/* Download Yaqeen Logo */}
+              <section className="rounded-2xl bg-white dark:bg-[#141E1A] border border-[#181A18]/10 dark:border-white/10 p-4 flex items-center gap-3.5 text-xs">
+                <img
+                  src="/src/assets/images/yaqeen_logo_mark_1797841386479.jpg"
+                  alt="شعار يقين"
+                  className="w-16 h-16 rounded-2xl object-cover border border-[#C9B382]/40 shrink-0 shadow-sm"
+                />
+                <div className="flex-1 space-y-2 min-w-0">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+                      شعار يقين (اللوجو)
+                    </h3>
+                    <p className="text-[11px] text-[#6B6E68] dark:text-[#9CA5A0]">
+                      احفظ صورة الشعار بجودة عالية لاستخدامها في أي مكان.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <a
+                      href="/pwa-512x512.png"
+                      download="yaqeen-logo.png"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#14533C] text-white font-medium hover:bg-[#0f422f]"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>PNG</span>
+                    </a>
+                    <a
+                      href="/src/assets/images/yaqeen_logo_mark_1797841386479.jpg"
+                      download="yaqeen-logo-original.jpg"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#C9B382]/50 text-[#8A6924] dark:text-[#E2C27A] font-medium hover:bg-[#FBF6EA] dark:hover:bg-white/5"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>JPG</span>
+                    </a>
+                    <a
+                      href="/icon.svg"
+                      download="yaqeen-logo.svg"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#181A18]/15 dark:border-white/15 font-medium hover:bg-[#F4F1EA] dark:hover:bg-white/5"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>SVG</span>
+                    </a>
+                  </div>
                 </div>
               </section>
 
