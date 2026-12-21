@@ -1230,6 +1230,7 @@ export default function App() {
             onSetPrayerStatus={(prayer, status) => handleSetPrayerStatus(dateKey, prayer, status)}
             onNavigate={handleNavigate}
             onOpenSerenity={() => setSerenityOpen(true)}
+            onOpenSettings={openSettingsDrawer}
           />
         )}
 

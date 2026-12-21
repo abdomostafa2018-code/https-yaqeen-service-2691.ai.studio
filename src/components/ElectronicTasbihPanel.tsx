@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { RotateCcw, Volume2, VolumeX, Check } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { RotateCcw, Volume2, VolumeX, Check, Plus, Trash2, Smartphone } from 'lucide-react';
 import { toArabicIndic } from '../data/quranData';
 import { playGentleChime } from '../utils/sound';
 
@@ -8,6 +8,7 @@ interface DhikrPreset {
   label: string;
   virtue: string;
   defaultTarget: number;
+  isCustom?: boolean;
 }
 
 const DHIKR_PRESETS: DhikrPreset[] = [
@@ -22,6 +23,7 @@ const DHIKR_PRESETS: DhikrPreset[] = [
 ];
 
 const LS_KEY = 'yaqeen_electronic_tasbih_v1';
+const CUSTOM_LS_KEY = 'yaqeen_custom_tasbih_presets_v1';
 
 interface TasbihStore {
   lifetimeTotal: number;
@@ -52,15 +54,32 @@ function loadStore(): TasbihStore {
   return { lifetimeTotal: 0, todayDate: today, todayTotal: 0 };
 }
 
+function loadCustomPresets(): DhikrPreset[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_LS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as DhikrPreset[];
+      if (Array.isArray(parsed)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
 export function ElectronicTasbihPanel() {
+  const [customPresets, setCustomPresets] = useState<DhikrPreset[]>(() => loadCustomPresets());
+  const [customInput, setCustomInput] = useState('');
   const [selectedId, setSelectedId] = useState<string>(DHIKR_PRESETS[0].id);
   const [count, setCount] = useState(0);
   const [target, setTarget] = useState<number>(33); // 0 = open/infinite
   const [soundOn, setSoundOn] = useState(false);
+  const [vibrateOn, setVibrateOn] = useState(true);
   const [justCompleted, setJustCompleted] = useState(false);
   const [store, setStore] = useState<TasbihStore>(() => loadStore());
 
-  const activeDhikr = DHIKR_PRESETS.find((d) => d.id === selectedId) ?? DHIKR_PRESETS[0];
+  const allPresets = [...DHIKR_PRESETS, ...customPresets];
+  const activeDhikr = allPresets.find((d) => d.id === selectedId) ?? DHIKR_PRESETS[0];
 
   useEffect(() => {
     try {
@@ -70,19 +89,27 @@ export function ElectronicTasbihPanel() {
     }
   }, [store]);
 
-  const handleTap = () => {
-    const next = count + 1;
-    setCount(next);
-
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      navigator.vibrate(target > 0 && next === target ? [40, 40, 60] : 18);
+  useEffect(() => {
+    try {
+      localStorage.setItem(CUSTOM_LS_KEY, JSON.stringify(customPresets));
+    } catch {
+      // ignore
     }
+  }, [customPresets]);
 
-    if (target > 0 && next === target) {
-      setJustCompleted(true);
-      if (soundOn) playGentleChime();
-      window.setTimeout(() => setJustCompleted(false), 1800);
-    }
+  const handleTap = useCallback(() => {
+    setCount((prevCount) => {
+      const next = prevCount + 1;
+      if (vibrateOn && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(target > 0 && next === target ? [40, 40, 60] : 18);
+      }
+      if (target > 0 && next === target) {
+        setJustCompleted(true);
+        if (soundOn) playGentleChime();
+        window.setTimeout(() => setJustCompleted(false), 1800);
+      }
+      return next;
+    });
 
     const today = todayStr();
     setStore((prev) => ({
@@ -90,6 +117,45 @@ export function ElectronicTasbihPanel() {
       todayDate: today,
       todayTotal: (prev.todayDate === today ? prev.todayTotal : 0) + 1,
     }));
+  }, [soundOn, target, vibrateOn]);
+
+  // Real Spacebar shortcut for effortless Tasbih on desktop/laptop
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') return;
+      e.preventDefault();
+      handleTap();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleTap]);
+
+  const handleAddCustom = () => {
+    const text = customInput.trim();
+    if (!text) return;
+    const newPreset: DhikrPreset = {
+      id: `custom-${Date.now()}`,
+      label: text,
+      virtue: 'ذكر خاص مضاف بواسطتك ويُحفظ على جهازك',
+      defaultTarget: 33,
+      isCustom: true,
+    };
+    setCustomPresets((prev) => [...prev, newPreset]);
+    setSelectedId(newPreset.id);
+    setCount(0);
+    setTarget(33);
+    setCustomInput('');
+  };
+
+  const handleDeleteCustom = (id: string) => {
+    setCustomPresets((prev) => prev.filter((p) => p.id !== id));
+    if (selectedId === id) {
+      setSelectedId(DHIKR_PRESETS[0].id);
+      setCount(0);
+      setTarget(DHIKR_PRESETS[0].defaultTarget);
+    }
   };
 
   const progress = target > 0 ? Math.min(1, count / target) : 0;
@@ -126,26 +192,64 @@ export function ElectronicTasbihPanel() {
 
       {/* Dhikr Selector */}
       <div className="flex flex-wrap gap-2">
-        {DHIKR_PRESETS.map((d) => (
-          <button
-            key={d.id}
-            type="button"
-            onClick={() => {
-              setSelectedId(d.id);
-              setCount(0);
-              setTarget(d.defaultTarget);
-              setJustCompleted(false);
-            }}
-            className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium border transition-colors ${
-              selectedId === d.id
-                ? 'bg-[#14533C] text-white border-[#14533C]'
-                : 'bg-white dark:bg-[#121A17] border-[#181A18]/10 dark:border-white/10 text-[#4F534E] dark:text-[#C5CBC6] hover:border-[#14533C]/45'
-            }`}
-          >
-            {d.label.length > 26 ? `${d.label.slice(0, 24)}...` : d.label}
-          </button>
+        {allPresets.map((d) => (
+          <div key={d.id} className="inline-flex items-center">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedId(d.id);
+                setCount(0);
+                setTarget(d.defaultTarget);
+                setJustCompleted(false);
+              }}
+              className={`px-3.5 py-2 text-xs sm:text-sm font-medium border transition-colors ${
+                d.isCustom ? 'rounded-r-xl' : 'rounded-xl'
+              } ${
+                selectedId === d.id
+                  ? 'bg-[#14533C] text-white border-[#14533C]'
+                  : 'bg-white dark:bg-[#121A17] border-[#181A18]/10 dark:border-white/10 text-[#4F534E] dark:text-[#C5CBC6] hover:border-[#14533C]/45'
+              }`}
+            >
+              {d.label.length > 26 ? `${d.label.slice(0, 24)}...` : d.label}
+            </button>
+            {d.isCustom && (
+              <button
+                type="button"
+                onClick={() => handleDeleteCustom(d.id)}
+                aria-label="حذف الذكر الخاص"
+                className="px-2 py-2 rounded-l-xl border border-r-0 border-[#181A18]/10 dark:border-white/10 bg-white dark:bg-[#121A17] text-[#8F938D] hover:text-red-600"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         ))}
       </div>
+
+      {/* Add Personal Dhikr */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          handleAddCustom();
+        }}
+        className="flex items-center gap-2 max-w-xl"
+      >
+        <input
+          type="text"
+          value={customInput}
+          onChange={(e) => setCustomInput(e.target.value)}
+          placeholder="أضف ذكراً أو دعاءً خاصاً بك..."
+          className="flex-1 px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#121A17] border border-[#181A18]/12 dark:border-white/12 text-sm text-[#181A18] dark:text-[#F2EFE9] focus:outline-none focus:border-[#14533C]"
+        />
+        <button
+          type="submit"
+          disabled={!customInput.trim()}
+          className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#14533C] text-white text-xs font-medium hover:bg-[#0f422f] disabled:opacity-45 shrink-0"
+        >
+          <Plus className="w-4 h-4" />
+          <span>إضافة</span>
+        </button>
+      </form>
 
       {/* Tactile Counter Stage */}
       <section className="rounded-3xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 sm:p-10 flex flex-col items-center text-center space-y-6">
@@ -235,6 +339,19 @@ export function ElectronicTasbihPanel() {
           >
             {soundOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
             <span>{soundOn ? 'تنبيه الإتمام' : 'بصمت'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setVibrateOn((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+              vibrateOn
+                ? 'bg-[#14533C]/12 text-[#14533C] dark:text-[#66C7A3] border-[#14533C]/35'
+                : 'border-[#181A18]/12 dark:border-white/12 text-[#575A55] dark:text-[#B4B9B3]'
+            }`}
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            <span>{vibrateOn ? 'اهتزاز مفعّل' : 'بدون اهتزاز'}</span>
           </button>
 
           <button

@@ -27,6 +27,7 @@ import {
   Trophy,
   Award,
   CircleDot,
+  Settings,
 } from 'lucide-react';
 import type {
   AppRoute,
@@ -81,6 +82,7 @@ interface HomeViewProps {
   todayPrayerLog: Partial<Record<Exclude<PrayerKey, 'sunrise'>, PrayerLogStatus>>;
   onSetPrayerStatus: (prayer: Exclude<PrayerKey, 'sunrise'>, status: PrayerLogStatus) => void;
   onOpenSerenity: () => void;
+  onOpenSettings: () => void;
   onNavigate: (
     route: AppRoute,
     options?: {
@@ -113,6 +115,7 @@ export function HomeView({
   todayPrayerLog,
   onSetPrayerStatus,
   onOpenSerenity,
+  onOpenSettings,
   onNavigate,
 }: HomeViewProps) {
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'loading' | 'error'>('idle');
@@ -790,6 +793,12 @@ export function HomeView({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {[
+            {
+              title: 'الإعدادات والتنبيهات',
+              desc: 'تفعيل صوت الأذان واختيار المؤذن، تذكير «صلِّ على محمد ﷺ»، الاستغفار، قيام الليل، حجم الخط، والتحقق من التحديثات.',
+              icon: Settings,
+              action: onOpenSettings,
+            },
             {
               title: 'اسأل يقين',
               desc: 'اطرح أي سؤال في القرآن أو العبادات أو الأذكار أو السيرة وسيرد عليك يقين بإجابة واضحة وموثوقة.',

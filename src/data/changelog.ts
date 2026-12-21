@@ -43,4 +43,11 @@ export const LATEST_RELEASE_HIGHLIGHTS: ChangelogItem[] = [
     badge: 'محدّث',
     action: 'cards',
   },
+  {
+    id: 'tasbih-custom',
+    title: 'المسبحة الإلكترونية: ذكر خاص والمسافة',
+    description:
+      'أضف أذكارك الخاصة واحفظها على جهازك، مع تشغيل زر المسافة للتسبيح والتحكم في الاهتزاز.',
+    badge: 'محدّث',
+  },
 ];
