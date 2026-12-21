@@ -1,0 +1,102 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  html {
+    font-family: 'IBM Plex Sans Arabic', system-ui, -apple-system, sans-serif;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+}
+
+.font-quran {
+  font-family: 'Amiri Quran', 'Amiri', serif;
+  line-height: 2.55;
+  word-spacing: 0.08em;
+}
+
+.font-editorial {
+  font-family: 'Amiri', serif;
+}
+
+.font-ui {
+  font-family: 'IBM Plex Sans Arabic', system-ui, sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes gentleFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: gentleFadeIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes rainDrop {
+  0% {
+    transform: translateY(-20px) translateX(0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.55;
+  }
+  85% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translateY(340px) translateX(-18px);
+    opacity: 0;
+  }
+}
+
+.rain-streak {
+  position: absolute;
+  top: -20px;
+  width: 1px;
+  background: linear-gradient(to bottom, transparent, rgba(210, 232, 245, 0.65), transparent);
+  animation: rainDrop linear infinite;
+  pointer-events: none;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(20, 83, 60, 0.22);
+  border-radius: 999px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(167, 210, 192, 0.22);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(20, 83, 60, 0.4);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in,
+  .rain-streak {
+    animation: none !important;
+  }
+}

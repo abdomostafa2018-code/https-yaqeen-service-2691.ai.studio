@@ -1,0 +1,750 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Play,
+  Pause,
+  SkipBack,
+  SkipForward,
+  Maximize2,
+  X,
+  Sparkles,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type { ReciterInfo } from '../types';
+import { buildAyahAudioUrl, FEATURED_VERSES, RECITERS } from '../data/quranData';
+import {
+  computeAyahSlotProgress,
+  drawAnimatedVerseLines,
+  drawAudioWaveBars,
+  fetchAcousticTimingForUrls,
+  fitWrappedVerseToBox,
+  mapAudioProgressToSpeechProgress,
+  type AcousticTimingProfile,
+} from '../utils/verseCanvasMotion';
+
+export const SCENE_IMAGES: Record<
+  | 'dawn'
+  | 'rain'
+  | 'emerald'
+  | 'desert'
+  | 'lantern'
+  | 'mosque'
+  | 'starry'
+  | 'valley'
+  | 'ramadanCrescent'
+  | 'ramadanFanoos'
+  | 'eidFitrFloral'
+  | 'eidAdhaCourtyard'
+  | 'seaMoonlight'
+  | 'oliveCourtyard',
+  string
+> = {
+  dawn: '/src/assets/images/verse_video_dawn_1797793091189.jpg',
+  rain: '/src/assets/images/rain_dua_window_1797793092561.jpg',
+  emerald: '/src/assets/images/card_bg_emerald_1797793091283.jpg',
+  desert: '/src/assets/images/card_bg_desert_1797793092955.jpg',
+  lantern: '/src/assets/images/card_bg_lantern_night_1797841386315.jpg',
+  mosque: '/src/assets/images/card_bg_mosque_sunset_1797841386747.jpg',
+  starry: '/src/assets/images/card_bg_starry_mihrab_1797841387050.jpg',
+  valley: '/src/assets/images/card_bg_dawn_valley_1797841388072.jpg',
+  ramadanCrescent: '/src/assets/images/card_ramadan_crescent_gold_1797841934024.jpg',
+  ramadanFanoos: '/src/assets/images/card_ramadan_fanoos_table_1797841934448.jpg',
+  eidFitrFloral: '/src/assets/images/card_eid_fitr_floral_1797841935677.jpg',
+  eidAdhaCourtyard: '/src/assets/images/card_eid_adha_kaaba_night_1797841936850.jpg',
+  seaMoonlight: '/src/assets/images/card_quran_sea_moonlight_1797841937766.jpg',
+  oliveCourtyard: '/src/assets/images/card_quran_olive_courtyard_1797841953455.jpg',
+};
+
+const SLIDE_DURATION_MS = 9500;
+
+interface VerseVideoPlayerProps {
+  reciters: ReciterInfo[];
+  selectedReciter: ReciterInfo;
+  onSelectReciter: (reciter: ReciterInfo) => void;
+  globalAudioPlaying?: boolean;
+  onOpenCardMaker?: (
+    verseText: string,
+    source: string,
+    meta?: { surahNumber: number; ayahNumbers: number[] }
+  ) => void;
+}
+
+export function VerseVideoPlayer({
+  reciters,
+  selectedReciter,
+  onSelectReciter,
+  globalAudioPlaying = false,
+  onOpenCardMaker,
+}: VerseVideoPlayerProps) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fullCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const imagesRef = useRef<Record<string, HTMLImageElement>>({});
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const [verseIdx, setVerseIdx] = useState(0);
+  const [isPlaying, setIsPlaying] = useState(true);
+  const [audioEnabled, setAudioEnabled] = useState(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const [progress, setProgress] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const elapsedRef = useRef(0);
+  const lastFrameRef = useRef<number | null>(null);
+  const ayahSubIdxRef = useRef(0);
+  const usedFallbackRef = useRef(false);
+  const acousticProfileRef = useRef<AcousticTimingProfile | null>(null);
+  const audioEnabledRef = useRef(audioEnabled);
+  audioEnabledRef.current = audioEnabled;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const [, setFontsReadyTick] = useState(0);
+
+  // Trigger clean redraw after Amiri Quran web font loads so text metrics are exact
+  useEffect(() => {
+    if (typeof document !== 'undefined' && document.fonts?.ready) {
+      document.fonts.ready
+        .then(() => setFontsReadyTick((t) => t + 1))
+        .catch(() => undefined);
+    }
+  }, []);
+
+  const ayahReciters = useMemo(
+    () => reciters.filter((r) => Boolean(r.everyAyahFolder)),
+    [reciters]
+  );
+
+  const activeReciter = useMemo(() => {
+    if (selectedReciter.everyAyahFolder) return selectedReciter;
+    return ayahReciters[0] ?? RECITERS[0];
+  }, [selectedReciter, ayahReciters]);
+
+  // If the global bottom player starts playing, mute the home video player so voices never clash
+  useEffect(() => {
+    if (globalAudioPlaying && audioEnabled) {
+      setAudioEnabled(false);
+      audioRef.current?.pause();
+    }
+  }, [globalAudioPlaying, audioEnabled]);
+
+  // Preload generated images safely
+  useEffect(() => {
+    Object.entries(SCENE_IMAGES).forEach(([key, src]) => {
+      const img = new Image();
+      img.src = src;
+      img.onload = () => {
+        imagesRef.current[key] = img;
+      };
+    });
+  }, []);
+
+  const playCurrentVerseAudio = (
+    targetVerseIdx: number,
+    subIdx: number,
+    reciter: ReciterInfo,
+    useFallback = false
+  ) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const verse = FEATURED_VERSES[targetVerseIdx];
+    const ayahNum = verse.ayahNumbers[subIdx];
+    if (!ayahNum) return;
+
+    const url = buildAyahAudioUrl(reciter, verse.surahNumber, ayahNum, useFallback);
+    if (!url) return;
+
+    ayahSubIdxRef.current = subIdx;
+    usedFallbackRef.current = useFallback;
+    setAudioError(null);
+
+    audio.src = url;
+    audio
+      .play()
+      .then(() => {
+        // playing cleanly
+      })
+      .catch((err) => {
+        if (err?.name === 'AbortError') return;
+        if (!useFallback && reciter.everyAyahFallbackFolder) {
+          playCurrentVerseAudio(targetVerseIdx, subIdx, reciter, true);
+          return;
+        }
+        setAudioError('اضغط زر الصوت مرة أخرى لتشغيل تلاوة المقرئ (يتطلب إنترنت).');
+      });
+  };
+
+  // Keep audio in sync whenever verse, reciter, audioEnabled, or isPlaying changes
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    if (!audioEnabled || !isPlaying) {
+      audio.pause();
+      return;
+    }
+
+    playCurrentVerseAudio(verseIdx, 0, activeReciter, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [verseIdx, activeReciter.id, audioEnabled, isPlaying]);
+
+  // Analyze real MP3 speech onset/pauses in the background so highlights lock to the reciter's voice
+  useEffect(() => {
+    let cancelled = false;
+    acousticProfileRef.current = null;
+    if (!audioEnabled) return;
+
+    const verse = FEATURED_VERSES[verseIdx];
+    const urls = verse.ayahNumbers
+      .map((n) => buildAyahAudioUrl(activeReciter, verse.surahNumber, n, false))
+      .filter((u): u is string => Boolean(u));
+    if (urls.length === 0) return;
+
+    fetchAcousticTimingForUrls(urls).then((profile) => {
+      if (!cancelled) acousticProfileRef.current = profile;
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [verseIdx, activeReciter, audioEnabled]);
+
+  // Handle audio end (advance multi-ayah slides or advance to next featured verse)
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    const onEnded = () => {
+      if (!audioEnabledRef.current || !isPlayingRef.current) return;
+      const verse = FEATURED_VERSES[verseIdx];
+      const nextSub = ayahSubIdxRef.current + 1;
+      if (nextSub < verse.ayahNumbers.length) {
+        playCurrentVerseAudio(verseIdx, nextSub, activeReciter, false);
+      } else {
+        elapsedRef.current = 0;
+        setProgress(0);
+        setVerseIdx((prev) => (prev + 1) % FEATURED_VERSES.length);
+      }
+    };
+
+    const onError = () => {
+      if (!audioEnabledRef.current) return;
+      if (!usedFallbackRef.current && activeReciter.everyAyahFallbackFolder) {
+        playCurrentVerseAudio(verseIdx, ayahSubIdxRef.current, activeReciter, true);
+        return;
+      }
+      setAudioError('تعذّر تحميل صوت الآية لهذا القارئ الآن.');
+    };
+
+    const onTimeUpdate = () => {
+      if (!audioEnabledRef.current) return;
+      const verse = FEATURED_VERSES[verseIdx];
+      const dur = audio.duration;
+      if (Number.isFinite(dur) && dur > 0) {
+        const subProgress = audio.currentTime / dur;
+        const total = (ayahSubIdxRef.current + subProgress) / Math.max(1, verse.ayahNumbers.length);
+        setProgress(Math.min(1, Math.max(0, total)));
+      }
+    };
+
+    audio.addEventListener('ended', onEnded);
+    audio.addEventListener('error', onError);
+    audio.addEventListener('timeupdate', onTimeUpdate);
+    return () => {
+      audio.removeEventListener('ended', onEnded);
+      audio.removeEventListener('error', onError);
+      audio.removeEventListener('timeupdate', onTimeUpdate);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [verseIdx, activeReciter]);
+
+  // Cleanup audio on unmount
+  useEffect(() => {
+    const audio = audioRef.current;
+    return () => {
+      audio?.pause();
+    };
+  }, []);
+
+  // Main render loop for both inline and fullscreen canvas
+  useEffect(() => {
+    let rafId = 0;
+
+    const particles = Array.from({ length: 28 }, (_, i) => ({
+      x: ((i * 37) % 100) / 100,
+      y: ((i * 53) % 100) / 100,
+      r: 1.2 + (i % 4) * 0.75,
+      speedY: 0.008 + (i % 5) * 0.003,
+      speedX: ((i % 3) - 1) * 0.004,
+      phase: i * 1.3,
+    }));
+
+    const drawCanvas = (
+      canvas: HTMLCanvasElement,
+      tNorm: number,
+      globalTimeSec: number,
+      verseProgressNorm: number,
+      voiceEnergy: number
+    ) => {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const w = canvas.width;
+      const h = canvas.height;
+      const verse = FEATURED_VERSES[verseIdx];
+      const img = imagesRef.current[verse.bgType];
+
+      // Background fallback gradient
+      const bgGrad = ctx.createLinearGradient(0, 0, w, h);
+      bgGrad.addColorStop(0, '#0C241C');
+      bgGrad.addColorStop(1, '#081411');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, w, h);
+
+      // Cinematic Ken Burns zoom & gentle pan
+      if (img && img.complete && img.naturalWidth > 0) {
+        const zoom = 1.04 + (audioEnabledRef.current ? (Math.sin(globalTimeSec * 0.18) + 1) * 0.04 : tNorm * 0.08);
+        const imgAspect = img.naturalWidth / img.naturalHeight;
+        const canvasAspect = w / h;
+        let drawW = w;
+        let drawH = h;
+        if (imgAspect > canvasAspect) {
+          drawH = h * zoom;
+          drawW = drawH * imgAspect;
+        } else {
+          drawW = w * zoom;
+          drawH = drawW / imgAspect;
+        }
+        const panX = Math.sin(globalTimeSec * 0.35) * 14;
+        const dx = (w - drawW) / 2 + panX;
+        const dy = (h - drawH) / 2;
+        ctx.save();
+        ctx.globalAlpha = 0.92;
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+        ctx.restore();
+      }
+
+      // Measured dark cinematic scrim for crisp Quranic legibility
+      const scrim = ctx.createLinearGradient(0, 0, 0, h);
+      scrim.addColorStop(0, 'rgba(6, 14, 12, 0.58)');
+      scrim.addColorStop(0.5, 'rgba(6, 14, 12, 0.44)');
+      scrim.addColorStop(1, 'rgba(6, 14, 12, 0.80)');
+      ctx.fillStyle = scrim;
+      ctx.fillRect(0, 0, w, h);
+
+      // Subtle floating golden light dust particles
+      particles.forEach((p) => {
+        const px = ((p.x + globalTimeSec * p.speedX) % 1 + 1) % 1;
+        const py = ((p.y - globalTimeSec * p.speedY) % 1 + 1) % 1;
+        const twinkle = 0.25 + 0.35 * Math.sin(globalTimeSec * 1.4 + p.phase);
+        ctx.beginPath();
+        ctx.arc(px * w, py * h, p.r * (w / 760), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(229, 200, 126, ${twinkle.toFixed(3)})`;
+        ctx.fill();
+      });
+
+      // Delicate geometric inner hairline frame
+      const pad = Math.round(w * 0.045);
+      ctx.strokeStyle = 'rgba(218, 189, 122, 0.36)';
+      ctx.lineWidth = Math.max(1, w / 900);
+      ctx.strokeRect(pad, pad, w - pad * 2, h - pad * 2);
+
+      // Fade envelope (stays fully visible while reciter audio is playing!)
+      let textAlpha = 1;
+      if (!audioEnabledRef.current) {
+        if (tNorm < 0.12) textAlpha = tNorm / 0.12;
+        else if (tNorm > 0.88) textAlpha = (1 - tNorm) / 0.12;
+      }
+      textAlpha = Math.max(0, Math.min(1, textAlpha));
+      const slideOffset = (1 - textAlpha) * 10;
+
+      ctx.save();
+      ctx.globalAlpha = textAlpha;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.direction = 'rtl';
+
+      // Strict safe inner frame boundaries so text NEVER touches or overflows the border
+      const framePad = Math.round(w * 0.048);
+      const innerPadX = Math.round(w * 0.055);
+      const boxWidth = w - (framePad + innerPadX) * 2;
+      const topLabelY = h * 0.21 + slideOffset * 0.4;
+      const srcSize = Math.max(13, Math.round(w * 0.019));
+      const footerReserve = audioEnabledRef.current ? h * 0.265 : h * 0.21;
+      const safeTopY = topLabelY + Math.round(h * 0.058);
+      const safeBottomY = h - footerReserve;
+      const boxHeight = Math.max(96, safeBottomY - safeTopY);
+      const boxCenterY = (safeTopY + safeBottomY) / 2 + slideOffset * 0.45;
+
+      // Top ornament label
+      const metaSize = Math.max(13, Math.round(w * 0.02));
+      ctx.font = `500 ${metaSize}px "IBM Plex Sans Arabic", sans-serif`;
+      ctx.fillStyle = 'rgba(229, 200, 126, 0.92)';
+      ctx.fillText(`﴿ ${verse.theme} ﴾`, w / 2, topLabelY);
+
+      // Auto-fit Quranic verse strictly inside the safe box and animate word-by-word
+      const fitted = fitWrappedVerseToBox({
+        ctx,
+        text: verse.text,
+        fontFamily: 'Amiri Quran", "Amiri',
+        isBold: false,
+        maxFontSize: Math.max(24, Math.round(w * 0.048)),
+        minFontSize: Math.max(18, Math.round(w * 0.026)),
+        boxWidth,
+        boxHeight,
+        lineHeightRatio: 1.82,
+        style: 'karaoke',
+      });
+      ctx.font = `400 ${fitted.fontSize}px "Amiri Quran", "Amiri", serif`;
+
+      drawAnimatedVerseLines({
+        ctx,
+        lines: fitted.lines,
+        spaceWidth: fitted.spaceWidth,
+        centerX: w / 2,
+        centerY: boxCenterY,
+        lineHeight: fitted.lineHeight,
+        progressNorm: verseProgressNorm,
+        timeSec: globalTimeSec,
+        voiceEnergy,
+        style: 'karaoke',
+        textColor: '#FBF9F4',
+        accentColor: '#E5C87E',
+        isLight: false,
+        isMotionActive: isPlayingRef.current || audioEnabledRef.current,
+      });
+
+      // Bottom decorative rule + source reference positioned safely below text
+      const ruleY = Math.min(h - (audioEnabledRef.current ? h * 0.195 : h * 0.155), safeBottomY + Math.round(h * 0.028));
+      ctx.strokeStyle = 'rgba(218, 189, 122, 0.5)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(w / 2 - 48, ruleY);
+      ctx.lineTo(w / 2 + 48, ruleY);
+      ctx.stroke();
+
+      ctx.font = `400 ${srcSize}px "IBM Plex Sans Arabic", sans-serif`;
+      ctx.fillStyle = 'rgba(241, 236, 224, 0.88)';
+      ctx.fillText(
+        audioEnabledRef.current ? `${verse.source} · بصوت ${activeReciter.name}` : verse.source,
+        w / 2,
+        ruleY + srcSize * 1.75
+      );
+
+      // Subtle voice-reactive wave strip when reciter audio is active
+      if (audioEnabledRef.current) {
+        drawAudioWaveBars(
+          ctx,
+          w / 2,
+          Math.min(h - framePad - Math.round(h * 0.042), ruleY + srcSize * 3.55),
+          Math.min(w * 0.34, 240),
+          Math.max(14, h * 0.036),
+          '#E5C87E',
+          globalTimeSec,
+          voiceEnergy,
+          23
+        );
+      }
+
+      ctx.restore();
+    };
+
+    const tick = (now: number) => {
+      if (lastFrameRef.current === null) lastFrameRef.current = now;
+      const delta = Math.min(100, now - lastFrameRef.current);
+      lastFrameRef.current = now;
+
+      // When audio is enabled, the <audio> element drives slide advancement & progress!
+      if (isPlaying && !audioEnabledRef.current) {
+        elapsedRef.current += delta;
+        if (elapsedRef.current >= SLIDE_DURATION_MS) {
+          elapsedRef.current = 0;
+          setVerseIdx((prev) => (prev + 1) % FEATURED_VERSES.length);
+        }
+        setProgress(elapsedRef.current / SLIDE_DURATION_MS);
+      }
+
+      const tNorm = elapsedRef.current / SLIDE_DURATION_MS;
+      const globalTimeSec = now / 1000;
+      const activeVerse = FEATURED_VERSES[verseIdx];
+      const audio = audioRef.current;
+
+      // Compute 60fps speech-synced progress directly from real acoustic energy CDF
+      let verseProgressNorm = Math.min(1, Math.max(0, (tNorm - 0.08) / 0.82));
+      let envelopeEnergy: number | null = null;
+      if (audioEnabledRef.current && audio && Number.isFinite(audio.duration) && audio.duration > 0) {
+        const splitAyahs = activeVerse.text.split('۝').map((s) => s.trim()).filter(Boolean);
+        const ayahTexts =
+          splitAyahs.length === activeVerse.ayahNumbers.length
+            ? splitAyahs
+            : activeVerse.ayahNumbers.map(() => activeVerse.text);
+        const rawAudioNorm = computeAyahSlotProgress(
+          ayahSubIdxRef.current,
+          audio.currentTime / audio.duration,
+          ayahTexts,
+          acousticProfileRef.current
+        );
+        const mapped = mapAudioProgressToSpeechProgress(
+          rawAudioNorm,
+          acousticProfileRef.current,
+          0,
+          audio.duration * activeVerse.ayahNumbers.length
+        );
+        verseProgressNorm = mapped.speechProgress;
+        envelopeEnergy = mapped.envelopeEnergy;
+      }
+
+      const isAudioActivelyPlaying =
+        audioEnabledRef.current && isPlayingRef.current && audio ? !audio.paused : false;
+      const voiceEnergy =
+        isAudioActivelyPlaying && envelopeEnergy !== null
+          ? envelopeEnergy
+          : isAudioActivelyPlaying
+          ? Math.min(
+              1,
+              Math.max(
+                0.15,
+                0.45 +
+                  0.25 * Math.sin(globalTimeSec * 6.5) +
+                  0.16 * Math.sin(globalTimeSec * 11.4 + 1.1)
+              )
+            )
+          : isPlayingRef.current
+          ? 0.14 + 0.06 * Math.sin(globalTimeSec * 3.1)
+          : 0;
+
+      if (canvasRef.current) {
+        drawCanvas(canvasRef.current, tNorm, globalTimeSec, verseProgressNorm, voiceEnergy);
+      }
+      if (isFullscreen && fullCanvasRef.current) {
+        drawCanvas(fullCanvasRef.current, tNorm, globalTimeSec, verseProgressNorm, voiceEnergy);
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      lastFrameRef.current = null;
+    };
+  }, [isPlaying, verseIdx, isFullscreen, activeReciter.name]);
+
+  const currentVerse = FEATURED_VERSES[verseIdx];
+
+  const handleNext = () => {
+    elapsedRef.current = 0;
+    ayahSubIdxRef.current = 0;
+    setProgress(0);
+    setVerseIdx((prev) => (prev + 1) % FEATURED_VERSES.length);
+  };
+
+  const handlePrev = () => {
+    elapsedRef.current = 0;
+    ayahSubIdxRef.current = 0;
+    setProgress(0);
+    setVerseIdx((prev) => (prev - 1 + FEATURED_VERSES.length) % FEATURED_VERSES.length);
+  };
+
+  const handleToggleAudio = () => {
+    const next = !audioEnabled;
+    setAudioEnabled(next);
+    if (next) {
+      setIsPlaying(true);
+      setAudioError(null);
+    } else {
+      audioRef.current?.pause();
+    }
+  };
+
+  return (
+    <>
+      {/* Dedicated audio element for the Home Verse Video Player */}
+      <audio ref={audioRef} preload="auto" />
+
+      <div className="relative flex flex-col justify-between overflow-hidden rounded-2xl bg-[#0B1B16] border border-[#14533C]/15 dark:border-white/10 h-full min-h-[380px]">
+        {/* Interactive HTML5 Animated Video Canvas */}
+        <canvas
+          ref={canvasRef}
+          width={960}
+          height={640}
+          className="w-full h-full object-cover block flex-1 min-h-[290px]"
+          aria-label={`فيديو آية قرآنية: ${currentVerse.text}`}
+        />
+
+        {/* Quiet top bar with sound toggle and fullscreen */}
+        <div className="absolute top-4 right-4 left-4 flex items-center justify-between gap-2 pointer-events-none">
+          <button
+            type="button"
+            onClick={handleToggleAudio}
+            className={`pointer-events-auto inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg backdrop-blur-sm border transition-colors ${
+              audioEnabled
+                ? 'bg-[#D4B46E] text-[#111A16] border-[#D4B46E]'
+                : 'bg-black/50 hover:bg-black/70 text-[#F5EFE0] border-white/20'
+            }`}
+            title={audioEnabled ? 'كتم صوت المقرئ' : 'تشغيل تلاوة الآية بصوت المقرئ'}
+          >
+            {audioEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            <span>{audioEnabled ? 'صوت المقرئ يعمل' : 'تشغيل صوت المقرئ'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsFullscreen(true)}
+            className="pointer-events-auto inline-flex items-center justify-center w-9 h-9 rounded-md bg-black/45 hover:bg-black/65 text-[#F5EFE0] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#D4B46E]"
+            title="ملء الشاشة"
+            aria-label="عرض الفيديو بملء الشاشة"
+          >
+            <Maximize2 className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Bottom sleek video controls + reciter selector */}
+        <div className="relative bg-[#0B1814] border-t border-white/10 px-4 py-3 text-[#F5EFE0] space-y-2.5">
+          {/* Timeline scrubber */}
+          <div className="w-full h-1 bg-white/15 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-[#D4B46E] transition-all duration-100"
+              style={{ width: `${Math.round(progress * 100)}%` }}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handlePrev}
+                className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center transition-colors"
+                aria-label="الآية السابقة"
+              >
+                <SkipForward className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsPlaying((p) => !p)}
+                className="w-8 h-8 rounded-lg bg-[#D4B46E] text-[#111A16] hover:bg-[#e1c687] flex items-center justify-center transition-colors"
+                aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
+              >
+                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={handleNext}
+                className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center transition-colors"
+                aria-label="الآية التالية"
+              >
+                <SkipBack className="w-4 h-4" />
+              </button>
+              <span className="text-xs text-white/70 mr-1.5 tabular-nums">
+                {verseIdx + 1} / {FEATURED_VERSES.length}
+              </span>
+            </div>
+
+            {/* Reciter Voice Dropdown */}
+            <div className="flex items-center gap-2 min-w-0 flex-1 max-w-[260px]">
+              <select
+                value={activeReciter.id}
+                onChange={(e) => {
+                  const found = ayahReciters.find((r) => r.id === e.target.value);
+                  if (found) {
+                    onSelectReciter(found);
+                    if (!audioEnabled) {
+                      setAudioEnabled(true);
+                      setIsPlaying(true);
+                    }
+                  }
+                }}
+                aria-label="اختر صوت القارئ"
+                className="w-full min-w-0 bg-white/10 hover:bg-white/15 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-[#F5EFE0] focus:outline-none focus:border-[#D4B46E]"
+              >
+                {ayahReciters.map((r) => (
+                  <option key={r.id} value={r.id} className="bg-[#0B1814] text-[#F5EFE0]">
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {onOpenCardMaker && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenCardMaker(currentVerse.text, currentVerse.source, {
+                    surahNumber: currentVerse.surahNumber,
+                    ayahNumbers: currentVerse.ayahNumbers,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#E5C87E] hover:text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>تصميم بطاقة</span>
+              </button>
+            )}
+          </div>
+
+          {audioError && (
+            <p className="text-[11px] text-amber-300 text-center">{audioError}</p>
+          )}
+        </div>
+      </div>
+
+      {/* Fullscreen Video Modal */}
+      {isFullscreen && (
+        <div className="fixed inset-0 z-50 bg-black/95 flex flex-col items-center justify-center p-4 sm:p-8 animate-fade-in">
+          <div className="w-full max-w-5xl flex items-center justify-between mb-4 text-[#F5EFE0] gap-3">
+            <span className="text-sm font-medium truncate">
+              {currentVerse.source} — {activeReciter.name}
+            </span>
+            <button
+              type="button"
+              onClick={() => setIsFullscreen(false)}
+              className="w-10 h-10 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors shrink-0"
+              aria-label="إغلاق ملء الشاشة"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <canvas
+            ref={fullCanvasRef}
+            width={1280}
+            height={720}
+            className="w-full max-w-5xl rounded-xl border border-white/10 shadow-2xl"
+          />
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={handlePrev}
+              className="px-4 py-2 rounded-lg bg-white/10 text-white text-sm hover:bg-white/20 transition-colors"
+            >
+              السابقة
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsPlaying((p) => !p)}
+              className="px-6 py-2 rounded-lg bg-[#D4B46E] text-[#111A16] font-medium text-sm hover:bg-[#e1c687] transition-colors"
+            >
+              {isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
+            </button>
+            <button
+              type="button"
+              onClick={handleNext}
+              className="px-4 py-2 rounded-lg bg-white/10 text-white text-sm hover:bg-white/20 transition-colors"
+            >
+              التالية
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleAudio}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                audioEnabled
+                  ? 'bg-[#14533C] text-white'
+                  : 'bg-white/10 text-white hover:bg-white/20'
+              }`}
+            >
+              {audioEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+              <span>{audioEnabled ? 'كتم الصوت' : 'تشغيل صوت المقرئ'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

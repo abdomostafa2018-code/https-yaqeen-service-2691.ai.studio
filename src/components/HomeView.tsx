@@ -1,0 +1,974 @@
+import { useState, useEffect } from 'react';
+import {
+  MapPin,
+  Navigation,
+  CloudRain,
+  Volume2,
+  VolumeX,
+  Copy,
+  Check,
+  ChevronLeft,
+  Calendar,
+  BookOpen,
+  HeartHandshake,
+  Compass,
+  Sun,
+  Moon,
+  Clock,
+  Palette,
+  Calculator,
+  CalendarCheck2,
+  Star,
+  Heart,
+  Play,
+  Wind,
+  Sparkles,
+  Radio,
+  Trophy,
+  Award,
+  CircleDot,
+} from 'lucide-react';
+import type {
+  AppRoute,
+  CalculationMethodId,
+  CardMakerPreset,
+  CityInfo,
+  DailyPrayerTimes,
+  HadithSubTab,
+  HabitsSubTab,
+  CalendarSubTab,
+  PrayerGuideSubTab,
+  PrayerKey,
+  PrayerLogStatus,
+  ReciterInfo,
+} from '../types';
+import {
+  CALCULATION_METHODS,
+  CITIES,
+  PRAYER_LABELS,
+  formatCountdown,
+  formatTimeAr,
+  type NextPrayerResult,
+} from '../utils/prayerTimes';
+import {
+  formatGregorianAr,
+  formatHijriAr,
+  getNextFastingDays,
+  getUpcomingOccasions,
+  gregorianToHijri,
+} from '../utils/hijriCalendar';
+import { RAIN_DUAS } from '../data/quranData';
+import { HEART_STATES } from '../data/heartStatesData';
+import { startGentleRain, stopGentleRain } from '../utils/sound';
+import { VerseVideoPlayer } from './VerseVideoPlayer';
+import { NightBlessingsTimeline } from './NightBlessingsTimeline';
+import { TimeOfDayHorizonBanner } from './TimeOfDayHorizonBanner';
+import { DailySoulPulse } from './DailySoulPulse';
+
+interface HomeViewProps {
+  now: Date;
+  selectedCity: CityInfo;
+  onSelectCity: (city: CityInfo) => void;
+  methodId: CalculationMethodId;
+  onSelectMethod: (id: CalculationMethodId) => void;
+  todayTimes: DailyPrayerTimes;
+  nextPrayer: NextPrayerResult;
+  hijriOffset: number;
+  reciters: ReciterInfo[];
+  selectedReciter: ReciterInfo;
+  onSelectReciter: (reciter: ReciterInfo) => void;
+  globalAudioPlaying: boolean;
+  todayPrayerLog: Partial<Record<Exclude<PrayerKey, 'sunrise'>, PrayerLogStatus>>;
+  onSetPrayerStatus: (prayer: Exclude<PrayerKey, 'sunrise'>, status: PrayerLogStatus) => void;
+  onOpenSerenity: () => void;
+  onNavigate: (
+    route: AppRoute,
+    options?: {
+      prayerGuideTab?: PrayerGuideSubTab;
+      habitsTab?: HabitsSubTab;
+      calendarTab?: CalendarSubTab;
+      hadithTab?: HadithSubTab;
+      cardPreset?: CardMakerPreset;
+      surahNumber?: number;
+    }
+  ) => void;
+}
+
+const PRAYER_ORDER: PrayerKey[] = ['fajr', 'sunrise', 'dhuhr', 'asr', 'maghrib', 'isha'];
+const FARD_PRAYERS: Exclude<PrayerKey, 'sunrise'>[] = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'];
+
+export function HomeView({
+  now,
+  selectedCity,
+  onSelectCity,
+  methodId,
+  onSelectMethod,
+  todayTimes,
+  nextPrayer,
+  hijriOffset,
+  reciters,
+  selectedReciter,
+  onSelectReciter,
+  globalAudioPlaying,
+  todayPrayerLog,
+  onSetPrayerStatus,
+  onOpenSerenity,
+  onNavigate,
+}: HomeViewProps) {
+  const [gpsStatus, setGpsStatus] = useState<'idle' | 'loading' | 'error'>('idle');
+  const [showSettings, setShowSettings] = useState(false);
+  const [rainActive, setRainActive] = useState(false);
+  const [rainAudioOn, setRainAudioOn] = useState(false);
+  const [activeRainDuaIdx, setActiveRainDuaIdx] = useState(0);
+  const [activeHeartId, setActiveHeartId] = useState<string>(HEART_STATES[0].id);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const activeHeart = HEART_STATES.find((h) => h.id === activeHeartId) ?? HEART_STATES[0];
+
+  const hijriToday = gregorianToHijri(now, hijriOffset);
+  const upcomingOccasions = getUpcomingOccasions(now, hijriOffset);
+  const nextOccasion = upcomingOccasions[0];
+  const nextFasting = getNextFastingDays(now, hijriOffset)[0];
+
+  // Contextual worship suggestion based strictly on exact astronomical prayer times
+  const nowMs = now.getTime();
+  const isFriday = now.getDay() === 5;
+  const duhaStart = todayTimes.sunrise.getTime() + 18 * 60 * 1000;
+  let contextualGuide: {
+    badge: string;
+    title: string;
+    desc: string;
+    cta: string;
+    action: () => void;
+  };
+  if (nowMs >= todayTimes.lastThird.getTime() && nowMs < todayTimes.fajr.getTime()) {
+    contextualGuide = {
+      badge: 'الثلث الأخير من الليل',
+      title: 'وقت قيام الليل والاستغفار بالأسحار',
+      desc: 'ساعة نزول رحمات وإجابة دعاء؛ صلِّ ما تيسر لك من الليل واختم بركعة الوتر.',
+      cta: 'فتح الأدعية الجامعة',
+      action: () => onNavigate('hadith-adhkar', { hadithTab: 'duas' }),
+    };
+  } else if (nowMs >= todayTimes.fajr.getTime() && nowMs < duhaStart) {
+    contextualGuide = {
+      badge: 'بعد صلاة الفجر',
+      title: 'أذكار الصباح والذكر حتى الشروق',
+      desc: 'ابدأ يومك بتحصين أذكار الصباح والجلوس للذكر وتلاوة وردك من القرآن.',
+      cta: 'أذكار الصباح',
+      action: () => onNavigate('hadith-adhkar', { hadithTab: 'adhkar' }),
+    };
+  } else if (nowMs >= duhaStart && nowMs < todayTimes.dhuhr.getTime() - 15 * 60 * 1000) {
+    contextualGuide = {
+      badge: 'وقت الضحى',
+      title: 'صلاة الضحى — صلاة الأوابين',
+      desc: 'ركعتان في الضحى تجزئان عن صدقة كل سُلامى من جسدك، وأكثرها ثمانٍ.',
+      cta: isFriday ? 'عبادات يوم الجمعة' : 'تعليم السنن والنوافل',
+      action: () =>
+        isFriday
+          ? onNavigate('habits', { habitsTab: 'friday' })
+          : onNavigate('prayer-guide', { prayerGuideTab: 'schedule' }),
+    };
+  } else if (isFriday && nowMs >= todayTimes.asr.getTime() && nowMs < todayTimes.maghrib.getTime()) {
+    contextualGuide = {
+      badge: 'ساعة الإجابة · الجمعة',
+      title: 'آخر ساعة قبل مغرب الجمعة وأذكار المساء',
+      desc: 'أرجى أوقات استجابة الدعاء يوم الجمعة؛ أكثر من الدعاء والصلاة على النبي ﷺ.',
+      cta: 'قائمة يوم الجمعة',
+      action: () => onNavigate('habits', { habitsTab: 'friday' }),
+    };
+  } else if (nowMs >= todayTimes.asr.getTime() && nowMs < todayTimes.maghrib.getTime()) {
+    contextualGuide = {
+      badge: 'بين العصر والمغرب',
+      title: 'وقت أذكار المساء والاستعداد للمغرب',
+      desc: 'اغتنم هذا الوقت الهادئ بأذكار المساء وحفظ لسانك وقلبك بالذكر.',
+      cta: 'أذكار المساء',
+      action: () => onNavigate('hadith-adhkar', { hadithTab: 'adhkar' }),
+    };
+  } else if (nowMs >= todayTimes.isha.getTime() || nowMs < todayTimes.lastThird.getTime()) {
+    contextualGuide = {
+      badge: 'سكون الليل',
+      title: 'سورة الملك وأذكار النوم والوتر',
+      desc: 'لا تنم قبل قراءة سورة الملك وأذكار النوم وصلاة الوتر لتختم يومك بطمأنينة.',
+      cta: 'فتح سورة الملك',
+      action: () => onNavigate('mushaf', { surahNumber: 67 }),
+    };
+  } else {
+    contextualGuide = {
+      badge: 'أثناء اليوم',
+      title: 'حافظ على ورد القرآن والسنن الرواتب',
+      desc: 'اجعل لك دقائق هادئة بين الصلوات لإنجاز وردك اليومي من ختمة القرآن.',
+      cta: 'خطة الختمة والمصحف',
+      action: () => onNavigate('mushaf'),
+    };
+  }
+
+  useEffect(() => {
+    return () => {
+      stopGentleRain();
+    };
+  }, []);
+
+  const toggleRainAudio = () => {
+    if (rainAudioOn) {
+      stopGentleRain();
+      setRainAudioOn(false);
+    } else {
+      const ok = startGentleRain();
+      setRainAudioOn(ok);
+      setRainActive(true);
+    }
+  };
+
+  const handleLocateMe = () => {
+    if (!navigator.geolocation) {
+      setGpsStatus('error');
+      return;
+    }
+    setGpsStatus('loading');
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const tzHours = -new Date().getTimezoneOffset() / 60;
+        const customCity: CityInfo = {
+          id: 'custom-gps',
+          name: 'موقعي الحالي',
+          country: 'إحداثيات الجهاز',
+          lat: Number(pos.coords.latitude.toFixed(4)),
+          lng: Number(pos.coords.longitude.toFixed(4)),
+          timezoneOffset: tzHours,
+          method: methodId,
+        };
+        onSelectCity(customCity);
+        setGpsStatus('idle');
+      },
+      () => {
+        setGpsStatus('error');
+      },
+      { timeout: 8000 }
+    );
+  };
+
+  const handleCopy = (text: string, id: string) => {
+    navigator.clipboard?.writeText(text).catch(() => undefined);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 1800);
+  };
+
+  return (
+    <div className="space-y-10 sm:space-y-12 animate-fade-in">
+      {/* Living Atmospheric Dawn / Day / Evening / Night Horizon Hero */}
+      <TimeOfDayHorizonBanner
+        now={now}
+        hijriToday={hijriToday}
+        todayTimes={todayTimes}
+        cityName={selectedCity.name}
+        onNavigate={onNavigate}
+      />
+
+      {/* Live Daily Spiritual Pulse + Daily Good Deed Challenge */}
+      <DailySoulPulse
+        now={now}
+        todayPrayerLog={todayPrayerLog}
+        onOpenSerenity={onOpenSerenity}
+        onNavigate={onNavigate}
+      />
+
+      {/* Primary Hero Split: Live Prayer Times (replaces Kaaba image) + Animated Quran Verse Video */}
+      <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        {/* Live Prayer Times Card */}
+        <div className="lg:col-span-6 rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 sm:p-7 flex flex-col justify-between">
+          <div>
+            {/* City / Method Bar */}
+            <div className="flex items-center justify-between gap-3 flex-wrap pb-5 border-b border-[#181A18]/8 dark:border-white/8">
+              <div className="flex items-center gap-2 text-sm">
+                <MapPin className="w-4 h-4 text-[#14533C] dark:text-[#66C7A3] shrink-0" />
+                <span className="font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+                  {selectedCity.name}
+                </span>
+                <span aria-hidden="true" className="text-[#8E928C]">·</span>
+                <span className="text-[#6B6E68] dark:text-[#9AA39E]">{selectedCity.country}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleLocateMe}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-[#181A18]/12 dark:border-white/12 hover:bg-[#F3F0EA] dark:hover:bg-white/5 transition-colors whitespace-nowrap"
+                >
+                  <Navigation className="w-3.5 h-3.5" />
+                  <span>{gpsStatus === 'loading' ? 'جارٍ التحديد...' : 'موقعي'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSettings((v) => !v)}
+                  className="text-xs font-medium px-3 py-1.5 rounded-lg border border-[#181A18]/12 dark:border-white/12 hover:bg-[#F3F0EA] dark:hover:bg-white/5 transition-colors whitespace-nowrap"
+                >
+                  {showSettings ? 'إغلاق' : 'تغيير المدينة'}
+                </button>
+              </div>
+            </div>
+
+            {gpsStatus === 'error' && (
+              <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+                تعذّر الوصول لموقع الجهاز، يمكنك اختيار مدينتك من القائمة يدوياً.
+              </p>
+            )}
+
+            {showSettings && (
+              <div className="mt-4 p-4 rounded-xl bg-[#F8F6F1] dark:bg-[#0C1311] border border-[#181A18]/8 dark:border-white/8 grid grid-cols-1 sm:grid-cols-2 gap-3 animate-fade-in">
+                <label className="text-xs text-[#575A55] dark:text-[#B4B9B3] block">
+                  المدينة
+                  <select
+                    value={selectedCity.id}
+                    onChange={(e) => {
+                      const city = CITIES.find((c) => c.id === e.target.value);
+                      if (city) {
+                        onSelectCity(city);
+                        onSelectMethod(city.method);
+                      }
+                    }}
+                    className="mt-1.5 w-full px-3 py-2 rounded-lg bg-white dark:bg-[#151F1C] border border-[#181A18]/15 dark:border-white/15 text-sm text-[#181A18] dark:text-[#F2EFE9]"
+                  >
+                    {selectedCity.id === 'custom-gps' && (
+                      <option value="custom-gps">موقعي الحالي (GPS)</option>
+                    )}
+                    {CITIES.map((city) => (
+                      <option key={city.id} value={city.id}>
+                        {city.name} — {city.country}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="text-xs text-[#575A55] dark:text-[#B4B9B3] block">
+                  طريقة الحساب
+                  <select
+                    value={methodId}
+                    onChange={(e) => onSelectMethod(e.target.value as CalculationMethodId)}
+                    className="mt-1.5 w-full px-3 py-2 rounded-lg bg-white dark:bg-[#151F1C] border border-[#181A18]/15 dark:border-white/15 text-sm text-[#181A18] dark:text-[#F2EFE9]"
+                  >
+                    {CALCULATION_METHODS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
+
+            {/* Next Prayer Countdown Focal Area */}
+            <div className="mt-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+              <div>
+                <p className="text-xs text-[#6B6E68] dark:text-[#9CA5A0]">
+                  الصلاة القادمة {nextPrayer.isTomorrow ? '(غداً)' : ''}
+                </p>
+                <div className="mt-1 flex items-baseline gap-3">
+                  <span className="text-3xl sm:text-4xl font-semibold text-[#14533C] dark:text-[#66C7A3]">
+                    {nextPrayer.name}
+                  </span>
+                  <span className="text-lg font-medium text-[#575A55] dark:text-[#B4B9B3] tabular-nums">
+                    {formatTimeAr(nextPrayer.time)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="sm:text-left">
+                <p className="text-xs text-[#6B6E68] dark:text-[#9CA5A0]">المتبقي على الأذان</p>
+                <div
+                  dir="ltr"
+                  className="mt-1 text-3xl sm:text-4xl font-semibold tracking-tight text-[#181A18] dark:text-[#F2EFE9] tabular-nums"
+                >
+                  {formatCountdown(nextPrayer.remainingMs)}
+                </div>
+              </div>
+            </div>
+
+            {/* Subtle Progress Track */}
+            <div className="mt-5 h-1.5 w-full rounded-full bg-[#ECE8E0] dark:bg-white/10 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#14533C] dark:bg-[#5DC69F] transition-all duration-300"
+                style={{ width: `${Math.round(nextPrayer.progress * 100)}%` }}
+              />
+            </div>
+
+            {/* 6 Prayer Times Grid */}
+            <div className="mt-6 grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {PRAYER_ORDER.map((key) => {
+                const isNext = !nextPrayer.isTomorrow && nextPrayer.key === key;
+                const time = todayTimes[key];
+                return (
+                  <div
+                    key={key}
+                    className={`rounded-xl px-4 py-3 border transition-colors ${
+                      isNext
+                        ? 'bg-[#14533C] text-white border-[#14533C] dark:bg-[#1E5C46] dark:border-[#34A87E]/50'
+                        : 'bg-[#F8F6F1]/70 dark:bg-[#0C1311]/70 border-[#181A18]/8 dark:border-white/8 text-[#181A18] dark:text-[#EAE7E1]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-xs opacity-80">
+                      <span>{PRAYER_LABELS[key]}</span>
+                      {key === 'sunrise' ? (
+                        <Sun className="w-3.5 h-3.5" />
+                      ) : key === 'maghrib' || key === 'isha' || key === 'fajr' ? (
+                        <Moon className="w-3.5 h-3.5" />
+                      ) : (
+                        <Clock className="w-3.5 h-3.5" />
+                      )}
+                    </div>
+                    <div className="mt-1.5 text-base font-semibold tabular-nums">
+                      {formatTimeAr(time)}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Night Times + Quick 5-Prayer Check-in Footer */}
+          <div className="mt-6 pt-4 border-t border-[#181A18]/8 dark:border-white/8 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B6E68] dark:text-[#9FA8A2]">
+              <span>
+                منتصف الليل:{' '}
+                <strong className="font-semibold text-[#181A18] dark:text-[#ECE9E2] tabular-nums">
+                  {formatTimeAr(todayTimes.midnight)}
+                </strong>
+              </span>
+              <span>
+                الثلث الأخير (قيام الليل):{' '}
+                <strong className="font-semibold text-[#14533C] dark:text-[#66C7A3] tabular-nums">
+                  {formatTimeAr(todayTimes.lastThird)}
+                </strong>
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#181A18]/6 dark:border-white/6">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {FARD_PRAYERS.map((pk) => {
+                  const st = todayPrayerLog[pk] ?? 'none';
+                  const done = st !== 'none';
+                  return (
+                    <button
+                      key={pk}
+                      type="button"
+                      onClick={() => onSetPrayerStatus(pk, done ? 'none' : 'on_time')}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                        st === 'jamaah'
+                          ? 'bg-[#14533C] text-white border-[#14533C]'
+                          : done
+                          ? 'bg-[#14533C]/12 text-[#14533C] dark:text-[#66C7A3] border-[#14533C]/35'
+                          : 'bg-[#F8F6F1] dark:bg-[#0C1311] text-[#5E625D] dark:text-[#A5AEA8] border-[#181A18]/10 dark:border-white/10 hover:border-[#14533C]/35'
+                      }`}
+                      title={`تحديد صلاة ${PRAYER_LABELS[pk]}`}
+                    >
+                      {done && <Check className="w-3 h-3" />}
+                      <span>{PRAYER_LABELS[pk]}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('habits', { habitsTab: 'prayers' })}
+                className="text-[11px] font-medium text-[#14533C] dark:text-[#66C7A3] hover:underline whitespace-nowrap"
+              >
+                سجل الصلوات ←
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Animated Quranic Verse Video Player */}
+        <div className="lg:col-span-6">
+          <VerseVideoPlayer
+            reciters={reciters}
+            selectedReciter={selectedReciter}
+            onSelectReciter={onSelectReciter}
+            globalAudioPlaying={globalAudioPlaying}
+            onOpenCardMaker={(text, source, meta) =>
+              onNavigate('cards', {
+                cardPreset: {
+                  text,
+                  source,
+                  surahNumber: meta?.surahNumber,
+                  ayahNumbers: meta?.ayahNumbers,
+                },
+              })
+            }
+          />
+        </div>
+      </section>
+
+      {/* Time-Aware Contextual Worship Companion */}
+      <section className="rounded-2xl bg-[#FBF6EA] dark:bg-[#17150F] border border-[#C9B382]/45 px-5 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <p className="text-[11px] font-semibold text-[#9A7B3E] dark:text-[#E2C27A]">
+            {contextualGuide.badge}
+          </p>
+          <h2 className="mt-0.5 text-base sm:text-lg font-semibold text-[#181A18] dark:text-[#F5EFE0]">
+            {contextualGuide.title}
+          </h2>
+          <p className="mt-0.5 text-xs sm:text-sm text-[#5A5343] dark:text-[#CFC6B2]">
+            {contextualGuide.desc}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={contextualGuide.action}
+          className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#14533C] text-white text-xs font-medium hover:bg-[#0f422f] transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
+        >
+          <span>{contextualGuide.cta}</span>
+          <ChevronLeft className="w-3.5 h-3.5" />
+        </button>
+      </section>
+
+      {/* Astronomical Night Blessings & Last Third Timeline */}
+      <NightBlessingsTimeline now={now} todayTimes={todayTimes} />
+
+      {/* Heart State Companion — "كيف يشعر قلبك الآن؟" */}
+      <section className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-5 sm:p-7 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg sm:text-xl font-semibold text-[#181A18] dark:text-[#F2EFE9] inline-flex items-center gap-2">
+              <Heart className="w-4 h-4 text-[#14533C] dark:text-[#66C7A3]" />
+              <span>كيف يشعر قلبك الآن؟</span>
+            </h2>
+            <p className="mt-1 text-xs sm:text-sm text-[#5E625D] dark:text-[#A5AEA8]">
+              اختر حال قلبك لتجد آيةً تواسيك ودعاءً صحيحاً وخطوةً هادئة تناسبك فوراً.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenSerenity}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#14533C]/35 text-[#14533C] dark:text-[#66C7A3] text-xs font-medium hover:bg-[#14533C] hover:text-white transition-colors self-start sm:self-auto whitespace-nowrap"
+          >
+            <Wind className="w-3.5 h-3.5" />
+            <span>غرفة السكينة والذكر</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {HEART_STATES.map((st) => (
+            <button
+              key={st.id}
+              type="button"
+              onClick={() => setActiveHeartId(st.id)}
+              className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium border transition-colors ${
+                activeHeartId === st.id
+                  ? 'bg-[#14533C] text-white border-[#14533C]'
+                  : 'bg-[#F8F6F1] dark:bg-[#0D1412] border-[#181A18]/10 dark:border-white/10 text-[#4F534E] dark:text-[#C5CBC6] hover:border-[#14533C]/40'
+              }`}
+            >
+              {st.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="rounded-xl bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/8 dark:border-white/8 p-5 space-y-4">
+          <div className="space-y-1.5">
+            <p className="font-quran text-xl sm:text-2xl leading-relaxed text-[#14533C] dark:text-[#84D4B5]">
+              ﴿ {activeHeart.verseText} ﴾
+            </p>
+            <p className="text-xs text-[#9A7B3E] dark:text-[#E2C27A] font-medium">
+              {activeHeart.verseSource}
+            </p>
+          </div>
+          <div className="pt-3 border-t border-[#181A18]/8 dark:border-white/8 space-y-1">
+            <p className="text-sm text-[#2F332E] dark:text-[#DDE2DC] leading-relaxed">
+              «{activeHeart.duaText}»
+            </p>
+            <p className="text-[11px] text-[#6B6E68] dark:text-[#9CA5A0]">{activeHeart.duaSource}</p>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#181A18]/8 dark:border-white/8">
+            <p className="text-xs text-[#5E625D] dark:text-[#A5AEA8]">{activeHeart.stepTitle}</p>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  onNavigate('cards', {
+                    cardPreset: {
+                      text: activeHeart.verseText,
+                      source: activeHeart.verseSource,
+                      surahNumber: activeHeart.surahNumber,
+                      ayahNumbers: activeHeart.ayahNumbers,
+                    },
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#C9B382]/55 text-[#8C6C2F] dark:text-[#E2C27A] text-xs font-medium hover:bg-[#FBF6EA] dark:hover:bg-white/5"
+              >
+                <Play className="w-3 h-3" />
+                <span>استماع وبطاقة</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (activeHeart.stepAction === 'serenity') onOpenSerenity();
+                  else if (activeHeart.stepAction === 'journal')
+                    onNavigate('habits', { habitsTab: 'journal' });
+                  else if (activeHeart.stepAction === 'prayer')
+                    onNavigate('prayer-guide', { prayerGuideTab: 'special' });
+                  else if (activeHeart.stepAction === 'adhkar')
+                    onNavigate('hadith-adhkar', { hadithTab: 'adhkar' });
+                  else onNavigate('mushaf', { surahNumber: activeHeart.surahNumber });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#14533C] text-white text-xs font-medium hover:bg-[#0f422f]"
+              >
+                <span>{activeHeart.stepCta}</span>
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Auto-updating Upcoming Occasion & Fasting Strip */}
+      <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {nextOccasion && (
+          <button
+            type="button"
+            onClick={() => onNavigate('calendar', { calendarTab: 'occasions' })}
+            className="text-right rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-5 hover:border-[#14533C]/40 dark:hover:border-[#5DC69F]/40 transition-colors flex items-center justify-between gap-4"
+          >
+            <div>
+              <p className="text-xs text-[#9A7B3E] dark:text-[#E2C27A] font-medium">
+                المناسبة القادمة · {nextOccasion.hijriLabel}
+              </p>
+              <h2 className="mt-1 text-lg font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+                {nextOccasion.title}
+              </h2>
+              <p className="mt-1 text-xs text-[#6B6E68] dark:text-[#9CA5A0] tabular-nums">
+                {nextOccasion.daysUntil === 0
+                  ? 'اليوم'
+                  : `متبقي ${nextOccasion.daysUntil} ${nextOccasion.daysUntil <= 10 && nextOccasion.daysUntil >= 3 ? 'أيام' : 'يوماً'}`}
+              </p>
+            </div>
+            <ChevronLeft className="w-5 h-5 text-[#8E928C] shrink-0" />
+          </button>
+        )}
+
+        {nextFasting && (
+          <button
+            type="button"
+            onClick={() => onNavigate('calendar', { calendarTab: 'occasions' })}
+            className="text-right rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-5 hover:border-[#14533C]/40 dark:hover:border-[#5DC69F]/40 transition-colors flex items-center justify-between gap-4"
+          >
+            <div>
+              <p className="text-xs text-[#14533C] dark:text-[#66C7A3] font-medium">
+                أقرب يوم صيام مستحب · {nextFasting.label}
+              </p>
+              <h2 className="mt-1 text-lg font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+                {formatGregorianAr(nextFasting.date)}
+              </h2>
+              <p className="mt-1 text-xs text-[#6B6E68] dark:text-[#9CA5A0] tabular-nums">
+                {formatHijriAr(nextFasting.hijri)} ·{' '}
+                {nextFasting.daysUntil === 0
+                  ? 'اليوم'
+                  : nextFasting.daysUntil === 1
+                  ? 'غداً'
+                  : `بعد ${nextFasting.daysUntil} أيام`}
+              </p>
+            </div>
+            <ChevronLeft className="w-5 h-5 text-[#8E928C] shrink-0" />
+          </button>
+        )}
+      </section>
+
+      {/* Atmospheric Rain Dua Section — "اللهم صيباً نافعاً" */}
+      <section className="relative overflow-hidden rounded-2xl border border-[#181A18]/10 dark:border-white/10 bg-[#13202A]">
+        <img
+          src="/src/assets/images/rain_dua_window_1797793092561.jpg"
+          alt="نافذة تطل على فناء أندلسي وقت هطول المطر"
+          referrerPolicy="no-referrer"
+          className="absolute inset-0 w-full h-full object-cover opacity-55"
+        />
+        <div className="absolute inset-0 bg-gradient-to-l from-[#0C1820]/90 via-[#0E1E28]/78 to-[#0C1820]/65" />
+
+        {/* Subtle animated rain streaks when toggled */}
+        {rainActive && (
+          <div className="absolute inset-0 overflow-hidden pointer-events-none" aria-hidden="true">
+            {Array.from({ length: 24 }).map((_, i) => (
+              <span
+                key={i}
+                className="rain-streak"
+                style={{
+                  left: `${(i * 4.3) % 100}%`,
+                  height: `${38 + (i % 4) * 16}px`,
+                  animationDuration: `${1.1 + (i % 5) * 0.25}s`,
+                  animationDelay: `${(i * 0.17) % 1.4}s`,
+                }}
+              />
+            ))}
+          </div>
+        )}
+
+        <div className="relative p-6 sm:p-8 lg:p-10 text-[#F4F2EC]">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5 text-sm text-[#BFD6E8]">
+              <CloudRain className="w-5 h-5" />
+              <span className="font-medium">أدعية المطر والغيث</span>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => setRainActive((r) => !r)}
+                className={`text-xs font-medium px-3.5 py-2 rounded-lg border transition-colors whitespace-nowrap ${
+                  rainActive
+                    ? 'bg-white/20 border-white/40 text-white'
+                    : 'bg-black/25 border-white/20 text-[#DCE6EE] hover:bg-white/10'
+                }`}
+              >
+                {rainActive ? 'إيقاف مشهد المطر' : 'تشغيل مشهد المطر'}
+              </button>
+              <button
+                type="button"
+                onClick={toggleRainAudio}
+                className="inline-flex items-center gap-1.5 text-xs font-medium px-3.5 py-2 rounded-lg bg-black/30 border border-white/20 text-[#DCE6EE] hover:bg-white/15 transition-colors whitespace-nowrap"
+              >
+                {rainAudioOn ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                <span>{rainAudioOn ? 'كتم صوت المطر' : 'صوت المطر الهادئ'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-6 max-w-3xl">
+            <p className="text-xs text-[#D4B46E] mb-2">
+              {RAIN_DUAS[activeRainDuaIdx].title} · {RAIN_DUAS[activeRainDuaIdx].source}
+            </p>
+            <p className="font-editorial text-2xl sm:text-4xl leading-relaxed text-white">
+              « {RAIN_DUAS[activeRainDuaIdx].arabic} »
+            </p>
+            <p className="mt-3 text-sm text-[#D6DEE4] leading-relaxed">
+              {RAIN_DUAS[activeRainDuaIdx].context}
+            </p>
+
+            <div className="mt-5 flex flex-wrap items-center gap-2">
+              {RAIN_DUAS.map((dua, i) => (
+                <button
+                  key={dua.title}
+                  type="button"
+                  onClick={() => setActiveRainDuaIdx(i)}
+                  className={`text-xs px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap ${
+                    i === activeRainDuaIdx
+                      ? 'bg-[#D4B46E] text-[#11191D] font-semibold'
+                      : 'bg-white/10 text-[#E5E9EC] hover:bg-white/20'
+                  }`}
+                >
+                  {dua.title}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => handleCopy(RAIN_DUAS[activeRainDuaIdx].arabic, 'rain-dua')}
+                className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors mr-auto"
+              >
+                {copiedId === 'rain-dua' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5" />
+                    <span>تم النسخ</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>نسخ الدعاء</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Clean Navigation Grid to Core Modules */}
+      <section>
+        <div className="flex items-end justify-between mb-6">
+          <div>
+            <h2 className="text-xl sm:text-2xl font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+              أقسام يقين
+            </h2>
+            <p className="mt-1 text-sm text-[#6B6E68] dark:text-[#9CA5A0]">
+              كل ما تحتاجه لعبادتك اليومية في مكان واحد هادئ ومرتّب.
+            </p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[
+            {
+              title: 'اسأل يقين',
+              desc: 'اطرح أي سؤال في القرآن أو العبادات أو الأذكار أو السيرة وسيرد عليك يقين بإجابة واضحة وموثوقة.',
+              icon: Sparkles,
+              action: () => onNavigate('ask-ai'),
+            },
+            {
+              title: 'مساجد قريبة منك',
+              desc: 'خريطة تفاعلية تعرض أقرب المساجد إلى موقعك الحالي أو مدينتك مع المسافة وروابط الاتجاهات المباشرة.',
+              icon: MapPin,
+              action: () => onNavigate('mosques'),
+            },
+            {
+              title: 'راديو القرآن الكريم',
+              desc: 'بث مباشر متواصل لإذاعة القرآن الكريم من القاهرة (مصر) ومن المملكة العربية السعودية.',
+              icon: Radio,
+              action: () => onNavigate('radio'),
+            },
+            {
+              title: 'المسبحة الإلكترونية',
+              desc: 'سبّح بهدوء مع حلقة تقدم تفاعلية واهتزاز لطيف وحفظ إجمالي أذكارك اليومية والكليّة تلقائياً.',
+              icon: CircleDot,
+              action: () => onNavigate('tasbih'),
+            },
+            {
+              title: 'مسابقة رمضان اليومية',
+              desc: 'سؤال جديد كل يوم في القرآن والسيرة وأحكام الصيام مع الشرح العلمي وحفظ نقاطك.',
+              icon: Award,
+              action: () => onNavigate('ramadan-quiz'),
+            },
+            {
+              title: 'الأذان والإقامة ودعاء ما بعد الأذان',
+              desc: 'استمع للأذان بصوت الحرم المكي والمدني والقاهرة والفجر، مع ألفاظ الإقامة وما يقوله السامع والدعاء المأثور.',
+              icon: Volume2,
+              action: () => onNavigate('prayer-guide', { prayerGuideTab: 'adhan' }),
+            },
+            {
+              title: 'تحدي الختمة القرآنية',
+              desc: 'خطتك اليومية للختمة مع شارات الإنجاز وتنبيه الورد الفائت وإمكانية مشاركة تقدمك.',
+              icon: Trophy,
+              action: () => onNavigate('khatmah'),
+            },
+            {
+              title: 'تعليم الصلاة الشامل',
+              desc: 'صفة الصلاة خطوة بخطوة، الصلوات الخمس وأوقات النهي، الوضوء والتيمم والغسل والمسح على الخفين، المسافر والمريض، الجماعة والمسبوق، التوبة، الجنازة، العيدين، الوتر، الاستخارة، الكسوف، الاستسقاء.',
+              icon: Compass,
+              action: () => onNavigate('prayer-guide', { prayerGuideTab: 'steps' }),
+            },
+            {
+              title: 'بوصلة القبلة الدقيقة',
+              desc: 'حدد اتجاه الكعبة المشرفة فلكياً بدون إنترنت مع حساب المسافة والزاوية ودعم حساس بوصلة الهاتف وGPS.',
+              icon: Compass,
+              action: () => onNavigate('prayer-guide', { prayerGuideTab: 'qibla' }),
+            },
+            {
+              title: 'متابعة الصلوات اليومية',
+              desc: 'سجّل صلواتك الخمس يومياً (جماعة، في وقتها، أو قضاء) وتابع نسبة التزامك خلال آخر ٧ أيام.',
+              icon: CalendarCheck2,
+              action: () => onNavigate('habits', { habitsTab: 'prayers' }),
+            },
+            {
+              title: 'حاسبة الزكاة الشرعية',
+              desc: 'احسب نصاب الزكاة ومقدارها (٢٫٥٪) للنقود والذهب (٢٤/٢١/١٨) والفضة وعروض التجارة بعد خصم الديون.',
+              icon: Calculator,
+              action: () => onNavigate('habits', { habitsTab: 'zakat' }),
+            },
+            {
+              title: 'المصحف والصوتيات',
+              desc: 'المصحف الشريف كاملاً (١١٤ سورة · ٣٠ جزءاً · ٦٠٤ صفحات) بخط عثماني، مع تلاوات مئات القراء وصوت مباشر لكل آية.',
+              icon: BookOpen,
+              action: () => onNavigate('mushaf'),
+            },
+            {
+              title: 'أسماء الله الحسنى',
+              desc: 'الأسماء التسعة والتسعون مشكولةً مع بيان معانيها وإمكانية البحث السريع وتصميم بطاقة لأي اسم.',
+              icon: Star,
+              action: () => onNavigate('hadith-adhkar', { hadithTab: 'asma' }),
+            },
+            {
+              title: 'صحيح البخاري ومسلم',
+              desc: 'أحاديث صحيحة مختارة ومبوّبة مع مفضلة وبحث، وإمكانية جلب أي حديث برقمِه وحفظه دون إنترنت.',
+              icon: BookOpen,
+              action: () => onNavigate('hadith-adhkar', { hadithTab: 'hadith' }),
+            },
+            {
+              title: 'حصن المسلم والأذكار والأدعية',
+              desc: 'أذكار الصباح والمساء وبعد الصلاة والنوم بعدّاد تفاعلي، حصن المسلم مبوباً، الأدعية الجامعة، والمسبحة.',
+              icon: HeartHandshake,
+              action: () => onNavigate('hadith-adhkar', { hadithTab: 'adhkar' }),
+            },
+            {
+              title: 'الرقية الشرعية الشاملة',
+              desc: 'ضوابط الرقية الشرعية وآياتها مع فتح مباشر في المصحف، والأدعية النبوية الصحيحة بعدّاد تكرار تفاعلي.',
+              icon: Star,
+              action: () => onNavigate('hadith-adhkar', { hadithTab: 'ruqyah' }),
+            },
+            {
+              title: 'دفتر الدعاء والمحاسبة اليومية',
+              desc: 'احفظ أدعيتك الخاصة مع أرشيف «استُجيب بفضل الله»، ونِعَمك وخواطر التدبر بخصوصية تامة على جهازك.',
+              icon: Heart,
+              action: () => onNavigate('habits', { habitsTab: 'journal' }),
+            },
+            {
+              title: 'العمرة والطواف التفاعلي',
+              desc: 'دليل مناسك العمرة خطوة بخطوة مع عدّاد الأشواط السبعة للطواف والسعي وأذكار كل شوط.',
+              icon: Compass,
+              action: () => onNavigate('prayer-guide', { prayerGuideTab: 'umrah' }),
+            },
+            {
+              title: 'غرفة السكينة والذكر',
+              desc: 'جلسات تنفّس هادئ مع الذكر ومؤقت ومزج أصوات المطر والنسيم والأمواج دون إنترنت.',
+              icon: Wind,
+              action: onOpenSerenity,
+            },
+            {
+              title: 'عاداتي ويوم الجمعة',
+              desc: 'تذكير الصدقة، متابعة شرب الماء، مواعيد الأدوية التي تكتبها بنفسك، عاداتك المخصصة، وقائمة عبادات يوم الجمعة.',
+              icon: HeartHandshake,
+              action: () => onNavigate('habits', { habitsTab: 'habits' }),
+            },
+            {
+              title: 'التقويم الهجري والمناسبات',
+              desc: 'تقويم هجري وميلادي مزدوج يتحدث تلقائياً مع أيام الصيام المستحبة والمناسبات الدينية والعد التنازلي لها.',
+              icon: Calendar,
+              action: () => onNavigate('calendar', { calendarTab: 'calendar' }),
+            },
+            {
+              title: 'الأئمة الأربعة وكتبهم',
+              desc: 'سير ومناقب الأئمة الأربعة: أبو حنيفة، مالك، الشافعي، وأحمد بن حنبل، مع قائمة كتب ومؤلفات كل إمام.',
+              icon: BookOpen,
+              action: () => onNavigate('calendar', { calendarTab: 'imams' }),
+            },
+            {
+              title: 'العشرة المبشرون بالجنة',
+              desc: 'قسم مستقل لسير ومناقب ومواقف العشرة المبشرين بالجنة رضي الله عنهم مع حديث البشارة.',
+              icon: BookOpen,
+              action: () => onNavigate('calendar', { calendarTab: 'ten-promised' }),
+            },
+            {
+              title: 'القصص الدينية الكاملة',
+              desc: 'قصص الأنبياء، قصص القرآن، السيرة والصحابة، وعِبر نبوية كاملة مع الدروس المستفادة وتتبع القراءة.',
+              icon: BookOpen,
+              action: () => onNavigate('stories'),
+            },
+            {
+              title: 'صانع البطاقات والفيديو',
+              desc: 'أنشئ وحمّل صورة دينية أو مقطع فيديو متحركاً بآية قرآنية أو دعاء بخلفية وزخارف وخطوط أنيقة.',
+              icon: Palette,
+              action: () => onNavigate('cards'),
+            },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.title}
+                type="button"
+                onClick={item.action}
+                className="group text-right rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 hover:border-[#14533C]/40 dark:hover:border-[#5DC69F]/40 transition-colors flex flex-col justify-between"
+              >
+                <div>
+                  <div className="w-10 h-10 rounded-xl bg-[#14533C]/10 dark:bg-[#5DC69F]/15 text-[#14533C] dark:text-[#66C7A3] flex items-center justify-center">
+                    <Icon className="w-5 h-5" />
+                  </div>
+                  <h3 className="mt-4 text-lg font-semibold text-[#181A18] dark:text-[#F2EFE9] group-hover:text-[#14533C] dark:group-hover:text-[#66C7A3] transition-colors">
+                    {item.title}
+                  </h3>
+                  <p className="mt-2 text-sm text-[#5E625D] dark:text-[#A5AEA8] leading-relaxed">
+                    {item.desc}
+                  </p>
+                </div>
+                <div className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-[#14533C] dark:text-[#66C7A3]">
+                  <span>استعراض القسم</span>
+                  <ChevronLeft className="w-3.5 h-3.5 transition-transform group-hover:-translate-x-1" />
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+}

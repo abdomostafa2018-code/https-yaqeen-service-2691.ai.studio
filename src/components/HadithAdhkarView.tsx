@@ -1,0 +1,1024 @@
+import { useState, useEffect } from 'react';
+import {
+  BookOpen,
+  Shield,
+  Sparkles,
+  HandHeart,
+  Search,
+  Copy,
+  Check,
+  Bookmark,
+  RotateCcw,
+  Palette,
+  Download,
+  Star,
+} from 'lucide-react';
+import type { HadithSubTab } from '../types';
+import {
+  ADHKAR_AFTER_PRAYER,
+  ADHKAR_EVENING,
+  ADHKAR_MORNING,
+  ADHKAR_SLEEP,
+  ADHKAR_WAKEUP,
+  HISN_CHAPTERS,
+  type DhikrItem,
+} from '../data/adhkarData';
+import { COMPREHENSIVE_DUAS, HADITH_LIST, type DuaEntry, type HadithItem } from '../data/hadithDuasData';
+import { ASMA_UL_HUSNA } from '../data/asmaUlHusna';
+import { RUQYAH_GUIDELINES, RUQYAH_ITEMS } from '../data/ruqyahData';
+import { normalizeArabic, toArabicIndic } from '../data/quranData';
+
+interface HadithAdhkarViewProps {
+  activeTab: HadithSubTab;
+  onChangeTab: (tab: HadithSubTab) => void;
+  onOpenCardMaker: (text: string, source: string) => void;
+  onOpenSurah?: (surahNumber: number) => void;
+}
+
+type AdhkarGroupId = 'morning' | 'evening' | 'after-prayer' | 'sleep' | 'wakeup';
+
+const ADHKAR_GROUPS: { id: AdhkarGroupId; label: string; items: DhikrItem[] }[] = [
+  { id: 'morning', label: 'أذكار الصباح', items: ADHKAR_MORNING },
+  { id: 'evening', label: 'أذكار المساء', items: ADHKAR_EVENING },
+  { id: 'after-prayer', label: 'بعد الصلاة', items: ADHKAR_AFTER_PRAYER },
+  { id: 'sleep', label: 'أذكار النوم', items: ADHKAR_SLEEP },
+  { id: 'wakeup', label: 'الاستيقاظ', items: ADHKAR_WAKEUP },
+];
+
+const DUA_CATEGORIES: Array<'الكل' | 'المفضلة' | DuaEntry['category']> = [
+  'الكل',
+  'المفضلة',
+  'قرآنية',
+  'نبوية',
+  'تفريج الكرب',
+  'الرزق والعلم',
+  'الوالدان والأهل',
+  'الشفاء والمغفرة',
+];
+
+const TASBIH_PHRASES = [
+  'سُبْحَانَ اللَّهِ',
+  'الْحَمْدُ لِلَّهِ',
+  'اللَّهُ أَكْبَرُ',
+  'لَا إِلَهَ إِلَّا اللَّهُ',
+  'أَسْتَغْفِرُ اللَّهَ الْعَظِيمَ',
+  'لَا حَوْلَ وَلَا قُوَّةَ إِلَّا بِاللَّهِ',
+  'اللَّهُمَّ صَلِّ وَسَلِّمْ عَلَى نَبِيِّنَا مُحَمَّدٍ',
+];
+
+export function HadithAdhkarView({
+  activeTab,
+  onChangeTab,
+  onOpenCardMaker,
+  onOpenSurah,
+}: HadithAdhkarViewProps) {
+  // Hadith state
+  const [hadithFilter, setHadithFilter] = useState<'all' | 'bukhari' | 'muslim' | 'muttafaq' | 'saved'>('all');
+  const [hadithSearch, setHadithSearch] = useState('');
+  const [savedHadiths, setSavedHadiths] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('yaqeen_saved_hadiths') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const [extraHadiths, setExtraHadiths] = useState<HadithItem[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('yaqeen_fetched_hadiths') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const [lookupCol, setLookupCol] = useState<'bukhari' | 'muslim'>('bukhari');
+  const [lookupNum, setLookupNum] = useState('');
+  const [lookupLoading, setLookupLoading] = useState(false);
+  const [lookupMsg, setLookupMsg] = useState<string | null>(null);
+
+  // Hisn state
+  const [hisnSearch, setHisnSearch] = useState('');
+  const [hisnCat, setHisnCat] = useState('الكل');
+
+  // Adhkar interactive repeat counts
+  const [adhkarGroup, setAdhkarGroup] = useState<AdhkarGroupId>('morning');
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [tasbihIdx, setTasbihIdx] = useState(0);
+  const [tasbihCount, setTasbihCount] = useState(0);
+
+  // Duas state
+  const [duaCat, setDuaCat] = useState<'الكل' | 'المفضلة' | DuaEntry['category']>('الكل');
+  const [duaSearch, setDuaSearch] = useState('');
+  const [savedDuas, setSavedDuas] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('yaqeen_saved_duas') || '[]');
+    } catch {
+      return [];
+    }
+  });
+
+  // Asma ul Husna search state
+  const [asmaSearch, setAsmaSearch] = useState('');
+
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('yaqeen_saved_hadiths', JSON.stringify(savedHadiths));
+      localStorage.setItem('yaqeen_saved_duas', JSON.stringify(savedDuas));
+      localStorage.setItem('yaqeen_fetched_hadiths', JSON.stringify(extraHadiths));
+    } catch {
+      // ignore
+    }
+  }, [savedHadiths, savedDuas, extraHadiths]);
+
+  const handleCopy = (text: string, id: string) => {
+    navigator.clipboard?.writeText(text).catch(() => undefined);
+    setCopiedId(id);
+    setTimeout(() => setCopiedId(null), 1800);
+  };
+
+  const toggleSaveHadith = (id: string) => {
+    setSavedHadiths((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleSaveDua = (id: string) => {
+    setSavedDuas((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  // Optional online lookup for ANY Hadith number from Sahih Bukhari or Sahih Muslim
+  const handleLookupHadith = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const num = Number(lookupNum.trim());
+    if (!num || num < 1 || num > 7600) {
+      setLookupMsg('أدخل رقم حديث صحيح (مثال: 1 إلى 7563).');
+      return;
+    }
+
+    const exists = [...extraHadiths, ...HADITH_LIST].some(
+      (h) => h.collection === lookupCol && h.number === String(num)
+    );
+    if (exists) {
+      setLookupMsg('هذا الحديث موجود بالفعل في القائمة أدناه.');
+      return;
+    }
+
+    setLookupLoading(true);
+    setLookupMsg(null);
+    try {
+      const edition = lookupCol === 'bukhari' ? 'ara-bukhari' : 'ara-muslim';
+      const res = await fetch(
+        `https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1/editions/${edition}/${num}.json`
+      );
+      if (!res.ok) throw new Error('notfound');
+      const data = await res.json();
+      const entry = data?.hadiths?.[0];
+      if (!entry?.text) throw new Error('empty');
+
+      const newItem: HadithItem = {
+        id: `${lookupCol}-api-${num}`,
+        collection: lookupCol,
+        collectionLabel: lookupCol === 'bukhari' ? 'صحيح البخاري' : 'صحيح مسلم',
+        number: String(num),
+        book: data?.metadata?.section?.[String(entry?.reference?.book ?? '')] || 'كتاب من الصحيح',
+        narrator: 'مُسند في الصحيح',
+        text: entry.text.trim(),
+        benefit: 'تم حفظ الحديث محلياً في جهازك للرجوع إليه دون إنترنت.',
+      };
+      setExtraHadiths((prev) => [newItem, ...prev]);
+      setHadithFilter(lookupCol);
+      setLookupNum('');
+      setLookupMsg(`تم جلب وحفظ الحديث رقم ${num} بنجاح.`);
+    } catch {
+      setLookupMsg('تعذّر جلب الحديث الآن (تأكد من الاتصال بالإنترنت أو صحة رقم الحديث).');
+    } finally {
+      setLookupLoading(false);
+    }
+  };
+
+  // Filtered lists
+  const allHadiths = [...extraHadiths, ...HADITH_LIST];
+  const filteredHadiths = allHadiths.filter((h) => {
+    if (hadithFilter === 'saved' && !savedHadiths.includes(h.id)) return false;
+    if (hadithFilter === 'bukhari' && h.collection !== 'bukhari' && h.collection !== 'muttafaq') return false;
+    if (hadithFilter === 'muslim' && h.collection !== 'muslim' && h.collection !== 'muttafaq') return false;
+    if (hadithFilter === 'muttafaq' && h.collection !== 'muttafaq') return false;
+    if (hadithSearch.trim()) {
+      const q = hadithSearch.trim();
+      return h.text.includes(q) || h.book.includes(q) || h.narrator.includes(q) || h.number.includes(q);
+    }
+    return true;
+  });
+
+  const hisnCategories = ['الكل', ...Array.from(new Set(HISN_CHAPTERS.map((c) => c.category)))];
+  const filteredHisn = HISN_CHAPTERS.filter((ch) => {
+    if (hisnCat !== 'الكل' && ch.category !== hisnCat) return false;
+    if (hisnSearch.trim()) {
+      const q = hisnSearch.trim();
+      return ch.title.includes(q) || ch.items.some((i) => i.text.includes(q));
+    }
+    return true;
+  });
+
+  const currentAdhkarGroup = ADHKAR_GROUPS.find((g) => g.id === adhkarGroup) ?? ADHKAR_GROUPS[0];
+  const completedAdhkarCount = currentAdhkarGroup.items.filter(
+    (item) => (counts[item.id] ?? 0) >= item.repeat
+  ).length;
+
+  const filteredDuas = COMPREHENSIVE_DUAS.filter((d) => {
+    if (duaCat === 'المفضلة' && !savedDuas.includes(d.id)) return false;
+    if (duaCat !== 'الكل' && duaCat !== 'المفضلة' && d.category !== duaCat) return false;
+    if (duaSearch.trim()) {
+      const q = duaSearch.trim();
+      return d.title.includes(q) || d.text.includes(q) || d.source.includes(q);
+    }
+    return true;
+  });
+
+  const normalizedAsmaQuery = normalizeArabic(asmaSearch.trim());
+  const filteredAsma = ASMA_UL_HUSNA.filter((item) => {
+    if (!normalizedAsmaQuery) return true;
+    return (
+      normalizeArabic(item.name).includes(normalizedAsmaQuery) ||
+      normalizeArabic(item.meaning).includes(normalizedAsmaQuery) ||
+      String(item.number) === asmaSearch.trim()
+    );
+  });
+
+  const handleIncrementDhikr = (item: DhikrItem) => {
+    setCounts((prev) => {
+      const current = prev[item.id] ?? 0;
+      if (current >= item.repeat) return prev;
+      return { ...prev, [item.id]: current + 1 };
+    });
+  };
+
+  const resetCurrentAdhkar = () => {
+    setCounts((prev) => {
+      const next = { ...prev };
+      currentAdhkarGroup.items.forEach((item) => {
+        delete next[item.id];
+      });
+      return next;
+    });
+  };
+
+  return (
+    <div className="space-y-8 animate-fade-in">
+      {/* Header & Tabs */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[#181A18]/10 dark:border-white/10">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+            الأحاديث وحصن المسلم والأدعية والأذكار
+          </h1>
+          <p className="mt-1.5 text-sm text-[#5E625D] dark:text-[#A5AEA8]">
+            مختارات صحيحة من البخاري ومسلم مع بحث برقم الحديث، حصن المسلم مُبوّباً، الأذكار الكاملة بعدّاد، والأدعية الجامعة.
+          </p>
+        </div>
+
+        <div className="inline-flex items-center p-1 rounded-xl bg-[#EDE9E0] dark:bg-white/10 self-start sm:self-auto flex-wrap gap-0.5">
+          {([
+            { id: 'hadith', label: 'البخاري ومسلم', icon: BookOpen },
+            { id: 'hisn', label: 'حصن المسلم', icon: Shield },
+            { id: 'adhkar', label: 'الأذكار الكاملة', icon: Sparkles },
+            { id: 'duas', label: 'الأدعية الكاملة', icon: HandHeart },
+            { id: 'asma', label: 'أسماء الله الحسنى', icon: Star },
+            { id: 'ruqyah', label: 'الرقية الشرعية', icon: Shield },
+          ] as { id: HadithSubTab; label: string; icon: typeof BookOpen }[]).map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => onChangeTab(t.id)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-lg transition-colors whitespace-nowrap ${
+                  activeTab === t.id
+                    ? 'bg-white dark:bg-[#192420] text-[#14533C] dark:text-[#66C7A3] shadow-sm'
+                    : 'text-[#575A55] dark:text-[#B4B9B3] hover:text-[#181A18] dark:hover:text-white'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* 1. Sahih al-Bukhari & Sahih Muslim */}
+      {activeTab === 'hadith' && (
+        <div className="space-y-6">
+          {/* Filters + Search + Online Exact Number Lookup */}
+          <div className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-5 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {([
+                  { id: 'all', label: 'الكل' },
+                  { id: 'bukhari', label: 'صحيح البخاري' },
+                  { id: 'muslim', label: 'صحيح مسلم' },
+                  { id: 'muttafaq', label: 'متفق عليه' },
+                  { id: 'saved', label: `المفضلة (${savedHadiths.length})` },
+                ] as const).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setHadithFilter(f.id)}
+                    className={`text-xs font-medium px-3 py-1.5 rounded-lg border transition-colors whitespace-nowrap ${
+                      hadithFilter === f.id
+                        ? 'bg-[#14533C] text-white border-[#14533C]'
+                        : 'border-[#181A18]/12 dark:border-white/12 text-[#4F534E] dark:text-[#B9BFBA] hover:bg-[#F4F1EA] dark:hover:bg-white/5'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full md:w-64">
+                <Search className="w-4 h-4 text-[#8E928C] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={hadithSearch}
+                  onChange={(e) => setHadithSearch(e.target.value)}
+                  placeholder="ابحث في الأحاديث..."
+                  className="w-full pr-9 pl-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/12 dark:border-white/12 text-sm"
+                />
+              </div>
+            </div>
+
+            {/* Online Exact Hadith Lookup */}
+            <form
+              onSubmit={handleLookupHadith}
+              className="pt-4 border-t border-[#181A18]/8 dark:border-white/8 flex flex-wrap items-center gap-2.5 text-xs"
+            >
+              <span className="text-[#575A55] dark:text-[#B4B9B3] font-medium">
+                جلب أي حديث برقمِه (يُحفظ دون إنترنت بعد التحميل):
+              </span>
+              <select
+                value={lookupCol}
+                onChange={(e) => setLookupCol(e.target.value as 'bukhari' | 'muslim')}
+                className="px-2.5 py-1.5 rounded-lg bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/12 dark:border-white/12"
+              >
+                <option value="bukhari">صحيح البخاري</option>
+                <option value="muslim">صحيح مسلم</option>
+              </select>
+              <input
+                type="number"
+                min={1}
+                max={7600}
+                value={lookupNum}
+                onChange={(e) => setLookupNum(e.target.value)}
+                placeholder="رقم الحديث (مثلاً 255)"
+                className="w-40 px-3 py-1.5 rounded-lg bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/12 dark:border-white/12 tabular-nums"
+              />
+              <button
+                type="submit"
+                disabled={lookupLoading}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#14533C] text-white font-medium hover:bg-[#0f422f] disabled:opacity-50"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{lookupLoading ? 'جارٍ الجلب...' : 'تحميل الحديث'}</span>
+              </button>
+              {lookupMsg && (
+                <span className="text-[#14533C] dark:text-[#66C7A3] font-medium">{lookupMsg}</span>
+              )}
+            </form>
+          </div>
+
+          {/* Hadith Cards */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {filteredHadiths.length === 0 ? (
+              <div className="lg:col-span-2 text-center py-10 rounded-2xl border border-dashed border-[#181A18]/15 dark:border-white/15 text-sm text-[#6B6E68]">
+                لا توجد أحاديث مطابقة لبحثك أو الفلتر المختار.
+              </div>
+            ) : (
+              filteredHadiths.map((h) => {
+                const isSaved = savedHadiths.includes(h.id);
+                return (
+                  <article
+                    key={h.id}
+                    className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs pb-3 border-b border-[#181A18]/6 dark:border-white/6">
+                        <span className="font-semibold text-[#14533C] dark:text-[#66C7A3]">
+                          {h.collectionLabel} · حديث {h.number}
+                        </span>
+                        <span className="text-[#6B6E68] dark:text-[#9CA5A0]">{h.book}</span>
+                      </div>
+
+                      <p className="mt-3 text-xs text-[#9A7B3E] dark:text-[#E2C27A] font-medium">
+                        عن {h.narrator}:
+                      </p>
+
+                      <p className="mt-2 font-editorial text-xl leading-[2] text-[#181A18] dark:text-[#F2EFE9]">
+                        « {h.text} »
+                      </p>
+
+                      <p className="mt-3 text-xs text-[#5E625D] dark:text-[#A5AEA8] leading-relaxed">
+                        {h.benefit}
+                      </p>
+                    </div>
+
+                    <div className="mt-5 pt-3 border-t border-[#181A18]/6 dark:border-white/6 flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(`${h.text}\n(${h.collectionLabel} - ${h.number})`, h.id)}
+                          className="inline-flex items-center gap-1 text-[#5E625D] dark:text-[#B4B9B3] hover:text-[#14533C] dark:hover:text-[#66C7A3]"
+                        >
+                          {copiedId === h.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>{copiedId === h.id ? 'نُسخ' : 'نسخ'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenCardMaker(h.text, `${h.collectionLabel} · حديث ${h.number}`)}
+                          className="inline-flex items-center gap-1 text-[#9A7B3E] dark:text-[#E2C27A] hover:underline"
+                        >
+                          <Palette className="w-3.5 h-3.5" />
+                          <span>بطاقة</span>
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => toggleSaveHadith(h.id)}
+                        className={`inline-flex items-center gap-1 ${
+                          isSaved ? 'text-[#14533C] dark:text-[#66C7A3] font-semibold' : 'text-[#8E928C]'
+                        }`}
+                      >
+                        <Bookmark className={`w-4 h-4 ${isSaved ? 'fill-current' : ''}`} />
+                        <span>{isSaved ? 'محفوظ' : 'حفظ'}</span>
+                      </button>
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 2. Hisn al-Muslim Complete Chapters */}
+      {activeTab === 'hisn' && (
+        <div className="space-y-6">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1.5">
+              {hisnCategories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setHisnCat(cat)}
+                  className={`text-xs font-medium px-3 py-1.5 rounded-lg border transition-colors ${
+                    hisnCat === cat
+                      ? 'bg-[#14533C] text-white border-[#14533C]'
+                      : 'bg-white dark:bg-[#121A17] border-[#181A18]/12 dark:border-white/12 text-[#4F534E] dark:text-[#B9BFBA]'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+            <div className="relative w-full md:w-64">
+              <Search className="w-4 h-4 text-[#8E928C] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={hisnSearch}
+                onChange={(e) => setHisnSearch(e.target.value)}
+                placeholder="ابحث في حصن المسلم..."
+                className="w-full pr-9 pl-3 py-2 rounded-lg bg-white dark:bg-[#121A17] border border-[#181A18]/12 dark:border-white/12 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {filteredHisn.map((chapter) => (
+              <section
+                key={chapter.id}
+                className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 space-y-4"
+              >
+                <div className="pb-3 border-b border-[#181A18]/8 dark:border-white/8">
+                  <span className="text-xs text-[#9A7B3E] dark:text-[#E2C27A] font-medium">
+                    {chapter.category}
+                  </span>
+                  <h2 className="mt-0.5 text-lg font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+                    {chapter.title}
+                  </h2>
+                </div>
+
+                <div className="space-y-4">
+                  {chapter.items.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/6 dark:border-white/6 p-4"
+                    >
+                      <p className="font-editorial text-lg leading-loose text-[#181A18] dark:text-[#F2EFE9]">
+                        {item.text}
+                      </p>
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B6E68] dark:text-[#9CA5A0]">
+                        <span>
+                          {item.source}
+                          {item.repeat > 1 ? ` · يُكرر ${item.repeat} مرات` : ''}
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(item.text, item.id)}
+                            className="inline-flex items-center gap-1 hover:text-[#14533C]"
+                          >
+                            {copiedId === item.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedId === item.id ? 'نُسخ' : 'نسخ'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenCardMaker(item.text, `${chapter.title} · ${item.source}`)}
+                            className="inline-flex items-center gap-1 text-[#9A7B3E] dark:text-[#E2C27A] hover:underline"
+                          >
+                            <Palette className="w-3.5 h-3.5" />
+                            <span>بطاقة</span>
+                          </button>
+                        </div>
+                      </div>
+                      {item.virtue && (
+                        <p className="mt-2 text-xs text-[#14533C] dark:text-[#66C7A3]">
+                          الفضل: {item.virtue}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 3. Complete Adhkar with Interactive Counters + Digital Tasbih */}
+      {activeTab === 'adhkar' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-8 space-y-5">
+            {/* Sub-tabs */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-1.5">
+                {ADHKAR_GROUPS.map((g) => (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setAdhkarGroup(g.id)}
+                    className={`text-xs sm:text-sm font-medium px-3.5 py-2 rounded-lg border transition-colors whitespace-nowrap ${
+                      adhkarGroup === g.id
+                        ? 'bg-[#14533C] text-white border-[#14533C]'
+                        : 'bg-white dark:bg-[#121A17] border-[#181A18]/12 dark:border-white/12 text-[#4F534E] dark:text-[#B9BFBA]'
+                    }`}
+                  >
+                    {g.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={resetCurrentAdhkar}
+                className="inline-flex items-center gap-1.5 text-xs text-[#5E625D] dark:text-[#A5AEA8] hover:text-[#14533C]"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>إعادة تعيين ({completedAdhkarCount}/{currentAdhkarGroup.items.length})</span>
+              </button>
+            </div>
+
+            {/* Progress Bar */}
+            <div className="h-1.5 rounded-full bg-[#EDE9E0] dark:bg-white/10 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#14533C] dark:bg-[#66C7A3] transition-all duration-300"
+                style={{
+                  width: `${Math.round((completedAdhkarCount / Math.max(1, currentAdhkarGroup.items.length)) * 100)}%`,
+                }}
+              />
+            </div>
+
+            {/* Interactive Dhikr Cards */}
+            <div className="space-y-3.5">
+              {currentAdhkarGroup.items.map((item) => {
+                const current = counts[item.id] ?? 0;
+                const done = current >= item.repeat;
+                const pct = Math.min(100, Math.round((current / item.repeat) * 100));
+                return (
+                  <div
+                    key={item.id}
+                    className={`rounded-2xl border p-5 sm:p-6 transition-colors ${
+                      done
+                        ? 'bg-[#14533C]/8 border-[#14533C]/35 dark:bg-[#5DC69F]/10 dark:border-[#5DC69F]/35'
+                        : 'bg-white dark:bg-[#121A17] border-[#181A18]/10 dark:border-white/10'
+                    }`}
+                  >
+                    <p className="font-editorial text-xl sm:text-2xl leading-[2] text-[#181A18] dark:text-[#F2EFE9]">
+                      {item.text}
+                    </p>
+                    {item.virtue && (
+                      <p className="mt-2.5 text-xs text-[#14533C] dark:text-[#66C7A3]">
+                        الفضل: {item.virtue}
+                      </p>
+                    )}
+
+                    <div className="mt-4 pt-3 border-t border-[#181A18]/6 dark:border-white/6 flex flex-wrap items-center justify-between gap-3">
+                      <span className="text-xs text-[#6B6E68] dark:text-[#9CA5A0]">{item.source}</span>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(item.text, item.id)}
+                          className="p-2 rounded-lg border border-[#181A18]/10 dark:border-white/10 text-[#5E625D] dark:text-[#B4B9B3] hover:text-[#14533C]"
+                          aria-label="نسخ الذكر"
+                        >
+                          {copiedId === item.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleIncrementDhikr(item)}
+                          disabled={done}
+                          className={`relative overflow-hidden min-w-[112px] px-4 py-2 rounded-xl text-sm font-semibold tabular-nums transition-all ${
+                            done
+                              ? 'bg-[#14533C] text-white cursor-default'
+                              : 'bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#14533C]/35 text-[#14533C] dark:text-[#66C7A3] hover:bg-[#14533C] hover:text-white active:scale-[0.98]'
+                          }`}
+                        >
+                          {!done && pct > 0 && (
+                            <span
+                              className="absolute inset-y-0 right-0 bg-[#14533C]/15 pointer-events-none"
+                              style={{ width: `${pct}%` }}
+                            />
+                          )}
+                          <span className="relative">
+                            {done ? 'اكتمل ✓' : `${current} / ${item.repeat}`}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Sticky Electronic Tasbih Counter */}
+          <aside className="lg:col-span-4 rounded-2xl bg-[#FBF6EA] dark:bg-[#181611] border border-[#C9B382]/45 p-6 text-center lg:sticky lg:top-24">
+            <p className="text-xs font-medium text-[#8C6C2F] dark:text-[#E2C27A]">
+              المسبحة الإلكترونية
+            </p>
+            <select
+              value={tasbihIdx}
+              onChange={(e) => {
+                setTasbihIdx(Number(e.target.value));
+                setTasbihCount(0);
+              }}
+              className="mt-3 w-full px-3 py-2 rounded-lg bg-white dark:bg-[#12100B] border border-[#C9B382]/40 text-sm text-center"
+            >
+              {TASBIH_PHRASES.map((p, i) => (
+                <option key={p} value={i}>
+                  {p}
+                </option>
+              ))}
+            </select>
+
+            <p className="mt-5 font-editorial text-2xl text-[#1E1A12] dark:text-[#F2EAD8]">
+              {TASBIH_PHRASES[tasbihIdx]}
+            </p>
+
+            <button
+              type="button"
+              onClick={() => setTasbihCount((c) => c + 1)}
+              className="my-6 mx-auto w-36 h-36 rounded-full bg-[#14533C] text-white shadow-md hover:bg-[#0f422f] active:scale-[0.97] transition-all flex flex-col items-center justify-center"
+            >
+              <span className="text-4xl font-semibold tabular-nums">{tasbihCount}</span>
+              <span className="text-[11px] text-white/80 mt-1">اضغط للتسبيح</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTasbihCount(0)}
+              className="inline-flex items-center gap-1.5 text-xs text-[#6B6E68] dark:text-[#B4B9B3] hover:text-[#14533C]"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>تصفير العدّاد</span>
+            </button>
+          </aside>
+        </div>
+      )}
+
+      {/* 4. Complete Duas */}
+      {activeTab === 'duas' && (
+        <div className="space-y-6">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-1.5">
+              {DUA_CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setDuaCat(cat)}
+                  className={`text-xs font-medium px-3 py-1.5 rounded-lg border transition-colors whitespace-nowrap ${
+                    duaCat === cat
+                      ? 'bg-[#14533C] text-white border-[#14533C]'
+                      : 'bg-white dark:bg-[#121A17] border-[#181A18]/12 dark:border-white/12 text-[#4F534E] dark:text-[#B9BFBA]'
+                  }`}
+                >
+                  {cat === 'المفضلة' ? `المفضلة (${savedDuas.length})` : cat}
+                </button>
+              ))}
+            </div>
+            <div className="relative w-full md:w-64">
+              <Search className="w-4 h-4 text-[#8E928C] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={duaSearch}
+                onChange={(e) => setDuaSearch(e.target.value)}
+                placeholder="ابحث في الأدعية..."
+                className="w-full pr-9 pl-3 py-2 rounded-lg bg-white dark:bg-[#121A17] border border-[#181A18]/12 dark:border-white/12 text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {filteredDuas.length === 0 ? (
+              <div className="md:col-span-2 text-center py-10 rounded-2xl border border-dashed border-[#181A18]/15 dark:border-white/15 text-sm text-[#6B6E68]">
+                لا توجد أدعية مطابقة لاختيارك.
+              </div>
+            ) : (
+              filteredDuas.map((dua) => {
+                const isSaved = savedDuas.includes(dua.id);
+                return (
+                  <article
+                    key={dua.id}
+                    className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-[#9A7B3E] dark:text-[#E2C27A]">
+                          {dua.category}
+                        </span>
+                        <span className="text-[#6B6E68] dark:text-[#9CA5A0]">{dua.source}</span>
+                      </div>
+                      <h3 className="mt-2 text-base font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+                        {dua.title}
+                      </h3>
+                      <p className="mt-3 font-editorial text-xl sm:text-2xl leading-[2] text-[#14533C] dark:text-[#84D4B5]">
+                        « {dua.text} »
+                      </p>
+                    </div>
+
+                    <div className="mt-5 pt-3 border-t border-[#181A18]/6 dark:border-white/6 flex items-center justify-between text-xs">
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(dua.text, dua.id)}
+                          className="inline-flex items-center gap-1 text-[#5E625D] dark:text-[#B4B9B3] hover:text-[#14533C]"
+                        >
+                          {copiedId === dua.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                          <span>{copiedId === dua.id ? 'نُسخ' : 'نسخ'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onOpenCardMaker(dua.text, `${dua.title} · ${dua.source}`)}
+                          className="inline-flex items-center gap-1 text-[#9A7B3E] dark:text-[#E2C27A] hover:underline"
+                        >
+                          <Palette className="w-3.5 h-3.5" />
+                          <span>بطاقة</span>
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => toggleSaveDua(dua.id)}
+                        className={`inline-flex items-center gap-1 ${
+                          isSaved ? 'text-[#14533C] dark:text-[#66C7A3] font-semibold' : 'text-[#8E928C]'
+                        }`}
+                      >
+                        <Bookmark className={`w-4 h-4 ${isSaved ? 'fill-current' : ''}`} />
+                        <span>{isSaved ? 'محفوظ' : 'حفظ'}</span>
+                      </button>
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 5. 99 Names of Allah (أسماء الله الحسنى) */}
+      {activeTab === 'asma' && (
+        <div className="space-y-6">
+          <div className="rounded-2xl bg-[#FBF6EA] dark:bg-[#181611] border border-[#C9B382]/45 p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-semibold text-[#1E1A12] dark:text-[#F2EAD8]">
+                أسماء الله الحسنى ({ASMA_UL_HUSNA.length} اسماً)
+              </h2>
+              <p className="mt-1 text-xs sm:text-sm text-[#5A503C] dark:text-[#DED3BA]">
+                «وَلِلَّهِ الْأَسْمَاءُ الْحُسْنَىٰ فَادْعُوهُ بِهَا» — اضغط للنسخ أو لتصميم بطاقة بأي اسم.
+              </p>
+            </div>
+            <div className="relative w-full md:w-72">
+              <Search className="w-4 h-4 text-[#8E928C] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={asmaSearch}
+                onChange={(e) => setAsmaSearch(e.target.value)}
+                placeholder="ابحث بالاسم أو المعنى أو الرقم..."
+                className="w-full pr-9 pl-3 py-2 rounded-lg bg-white dark:bg-[#12100B] border border-[#C9B382]/40 text-sm text-[#181A18] dark:text-[#F2EFE9]"
+              />
+            </div>
+          </div>
+
+          {filteredAsma.length === 0 ? (
+            <div className="text-center py-10 rounded-2xl border border-dashed border-[#181A18]/15 dark:border-white/15 text-sm text-[#6B6E68]">
+              لا توجد نتائج مطابقة لبحثك.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {filteredAsma.map((item) => {
+                const copyKey = `asma-${item.number}`;
+                return (
+                  <article
+                    key={item.number}
+                    className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-5 flex flex-col justify-between hover:border-[#14533C]/35 dark:hover:border-[#5DC69F]/35 transition-colors"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="w-7 h-7 rounded-lg bg-[#14533C]/10 dark:bg-[#5DC69F]/15 text-[#14533C] dark:text-[#66C7A3] text-xs font-semibold flex items-center justify-center tabular-nums">
+                          {item.number}
+                        </span>
+                        <span className="text-[11px] text-[#9A7B3E] dark:text-[#E2C27A] font-medium">
+                          من أسماء الله الحسنى
+                        </span>
+                      </div>
+                      <h3 className="mt-3 font-editorial text-3xl font-bold text-[#14533C] dark:text-[#84D4B5]">
+                        {item.name}
+                      </h3>
+                      <p className="mt-2 text-sm text-[#4F534E] dark:text-[#B9BFBA] leading-relaxed">
+                        {item.meaning}
+                      </p>
+                    </div>
+
+                    <div className="mt-4 pt-3 border-t border-[#181A18]/6 dark:border-white/6 flex items-center gap-4 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(`${item.name}: ${item.meaning}`, copyKey)}
+                        className="inline-flex items-center gap-1 text-[#5E625D] dark:text-[#B4B9B3] hover:text-[#14533C] dark:hover:text-[#66C7A3]"
+                      >
+                        {copiedId === copyKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedId === copyKey ? 'نُسخ' : 'نسخ'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenCardMaker(`${item.name}\n${item.meaning}`, `أسماء الله الحسنى · ${item.number}`)}
+                        className="inline-flex items-center gap-1 text-[#9A7B3E] dark:text-[#E2C27A] hover:underline"
+                      >
+                        <Palette className="w-3.5 h-3.5" />
+                        <span>بطاقة</span>
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 6. Authentic Ruqyah (الرقية الشرعية) */}
+      {activeTab === 'ruqyah' && (
+        <div className="space-y-6">
+          <div className="rounded-2xl bg-[#FBF6EA] dark:bg-[#181611] border border-[#C9B382]/45 p-5 sm:p-6 space-y-3">
+            <h2 className="text-lg font-semibold text-[#181A18] dark:text-[#F5EFE0]">
+              آداب وضوابط الرقية الشرعية
+            </h2>
+            <ul className="space-y-1.5 text-sm text-[#4F4736] dark:text-[#DED4BE] list-disc pr-5 leading-relaxed">
+              {RUQYAH_GUIDELINES.map((g) => (
+                <li key={g}>{g}</li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {RUQYAH_ITEMS.map((item) => {
+              const cur = counts[item.id] ?? 0;
+              const done = cur >= item.repeat;
+              const copyKey = `rq-${item.id}`;
+              return (
+                <article
+                  key={item.id}
+                  className={`rounded-2xl border p-5 flex flex-col justify-between transition-colors ${
+                    done
+                      ? 'bg-[#14533C]/6 dark:bg-[#162720] border-[#14533C]/35 dark:border-[#5DC69F]/40'
+                      : 'bg-white dark:bg-[#121A17] border-[#181A18]/10 dark:border-white/10'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span
+                        className={`font-semibold ${
+                          item.category === 'قرآنية'
+                            ? 'text-[#14533C] dark:text-[#66C7A3]'
+                            : 'text-[#9A7B3E] dark:text-[#E2C27A]'
+                        }`}
+                      >
+                        رقية {item.category} · {item.source}
+                      </span>
+                      <span className="text-[#6B6E68] dark:text-[#9CA5A0] tabular-nums">
+                        {toArabicIndic(item.repeat)} {item.repeat === 1 ? 'مرة' : 'مرات'}
+                      </span>
+                    </div>
+                    <h3 className="mt-2 text-base font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+                      {item.title}
+                    </h3>
+                    <p
+                      className={`mt-2.5 leading-relaxed ${
+                        item.category === 'نبوية'
+                          ? 'font-editorial text-xl text-[#181A18] dark:text-[#F5EFE0]'
+                          : 'text-sm text-[#3F433E] dark:text-[#D1D6D0]'
+                      }`}
+                    >
+                      {item.text}
+                    </p>
+                    <p className="mt-2 text-xs text-[#6B6E68] dark:text-[#9CA5A0] leading-relaxed">
+                      {item.summary}
+                    </p>
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-[#181A18]/8 dark:border-white/8 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCounts((prev) => ({
+                            ...prev,
+                            [item.id]: Math.min(item.repeat, (prev[item.id] ?? 0) + 1),
+                          }))
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors tabular-nums ${
+                          done
+                            ? 'bg-[#14533C] text-white'
+                            : 'bg-[#F4F1EA] dark:bg-white/10 hover:bg-[#14533C]/15 hover:text-[#14533C]'
+                        }`}
+                      >
+                        {done && <Check className="w-3.5 h-3.5" />}
+                        <span>
+                          {done ? 'اكتملت' : `قراءة (${toArabicIndic(cur)} / ${toArabicIndic(item.repeat)})`}
+                        </span>
+                      </button>
+
+                      {cur > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCounts((prev) => {
+                              const next = { ...prev };
+                              delete next[item.id];
+                              return next;
+                            })
+                          }
+                          className="text-[#6B6E68] hover:text-[#14533C]"
+                          aria-label="إعادة العداد"
+                          title="إعادة العداد"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      {item.surahNumber && onOpenSurah && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenSurah(item.surahNumber!)}
+                          className="inline-flex items-center gap-1 font-medium text-[#14533C] dark:text-[#66C7A3] hover:underline"
+                        >
+                          <BookOpen className="w-3.5 h-3.5" />
+                          <span>فتح السورة</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleCopy(`${item.title}\n${item.text}`, copyKey)}
+                        className="inline-flex items-center gap-1 text-[#5E625D] dark:text-[#B4B9B3] hover:text-[#14533C]"
+                      >
+                        {copiedId === copyKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                        <span>{copiedId === copyKey ? 'نُسخ' : 'نسخ'}</span>
+                      </button>
+                      {item.category === 'نبوية' && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenCardMaker(item.text, `الرقية الشرعية · ${item.source}`)}
+                          className="inline-flex items-center gap-1 text-[#9A7B3E] dark:text-[#E2C27A] hover:underline"
+                        >
+                          <Palette className="w-3.5 h-3.5" />
+                          <span>بطاقة</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

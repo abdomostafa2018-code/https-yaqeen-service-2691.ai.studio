@@ -1,0 +1,10 @@
+{
+  "name": "Remix يقين",
+  "description": "منصة يقين الإسلامية الشاملة: مواقيت الصلاة والتقويم الهجري بدون إنترنت، تعليم الصلاة الشامل، المصحف بخط عثماني مطور والصوتيات، عاداتي ويوم الجمعة، صانع البطاقات والفيديو الديني، والأئمة الأربعة.",
+  "requestFramePermissions": [
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
