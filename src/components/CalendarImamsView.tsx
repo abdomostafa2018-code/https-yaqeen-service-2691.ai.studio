@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronRight, ChevronLeft, CalendarDays, Sparkles, BookOpen, Star } from 'lucide-react';
+import { ChevronRight, ChevronLeft, CalendarDays, Sparkles, BookOpen, Star, X } from 'lucide-react';
 import type { CalendarSubTab } from '../types';
 import {
   GREGORIAN_MONTHS_AR,
@@ -11,7 +11,7 @@ import {
   getUpcomingOccasions,
   gregorianToHijri,
 } from '../utils/hijriCalendar';
-import { FOUR_IMAMS } from '../data/imamsData';
+import { FOUR_IMAMS, type ImamBook, type ImamProfile } from '../data/imamsData';
 import { TEN_PROMISED_HADITH, TEN_PROMISED_LIST } from '../data/tenPromisedData';
 
 interface CalendarImamsViewProps {
@@ -34,6 +34,7 @@ export function CalendarImamsView({
   const [viewYear, setViewYear] = useState(now.getFullYear());
   const [viewMonth, setViewMonth] = useState(now.getMonth());
   const [selectedDate, setSelectedDate] = useState<Date>(now);
+  const [readerBook, setReaderBook] = useState<{ imam: ImamProfile; book: ImamBook } | null>(null);
 
   const cells = buildMonthlyCalendar(viewYear, viewMonth, now, hijriOffset);
   const selectedHijri = gregorianToHijri(selectedDate, hijriOffset);
@@ -440,12 +441,14 @@ export function CalendarImamsView({
                   </h4>
                   <div className="space-y-2.5">
                     {imam.books.map((book) => (
-                      <div
+                      <button
                         key={book.title}
-                        className="rounded-xl bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/6 dark:border-white/6 p-3.5"
+                        type="button"
+                        onClick={() => setReaderBook({ imam, book })}
+                        className="w-full text-right rounded-xl bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/8 dark:border-white/8 hover:border-[#14533C]/45 p-3.5 transition-colors group"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span className="font-semibold text-[#181A18] dark:text-[#F2EFE9] text-sm">
+                          <span className="font-semibold text-[#181A18] dark:text-[#F2EFE9] text-sm group-hover:text-[#14533C] dark:group-hover:text-[#66C7A3]">
                             {book.title}
                           </span>
                           <span className="text-[#9A7B3E] dark:text-[#E2C27A] font-medium">
@@ -455,7 +458,11 @@ export function CalendarImamsView({
                         <p className="mt-1 text-xs text-[#5E625D] dark:text-[#A5AEA8] leading-relaxed">
                           {book.description}
                         </p>
-                      </div>
+                        <div className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[#14533C] dark:text-[#66C7A3]">
+                          <BookOpen className="w-3.5 h-3.5" />
+                          <span>اقرأ نبذة وفصول الكتاب داخل التطبيق</span>
+                        </div>
+                      </button>
                     ))}
                   </div>
                 </div>
@@ -529,6 +536,92 @@ export function CalendarImamsView({
             ))}
           </div>
         </section>
+      )}
+
+      {/* Interactive Book Reader Modal for the Four Imams */}
+      {readerBook && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+          <div className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-3xl bg-white dark:bg-[#121A17] border border-[#181A18]/12 dark:border-white/12 p-6 sm:p-7 space-y-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#181A18]/10 dark:border-white/10">
+              <div>
+                <p className="text-xs font-medium text-[#9A7B3E] dark:text-[#E2C27A]">
+                  {readerBook.imam.name} · {readerBook.book.category}
+                </p>
+                <h3 className="mt-1 font-editorial text-2xl font-bold text-[#181A18] dark:text-[#F2EFE9]">
+                  {readerBook.book.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReaderBook(null)}
+                className="w-9 h-9 rounded-lg hover:bg-[#F3F0EA] dark:hover:bg-white/10 flex items-center justify-center shrink-0"
+                aria-label="إغلاق القارئ"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-[#FBF6EA] dark:bg-[#181611] border border-[#C9B382]/35 p-4 text-sm text-[#4F4736] dark:text-[#E2D8C3] leading-relaxed">
+              {readerBook.book.description}
+            </div>
+
+            <div className="space-y-4">
+              <div className="rounded-2xl bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/8 dark:border-white/8 p-5 space-y-2">
+                <h4 className="text-sm font-semibold text-[#14533C] dark:text-[#66C7A3]">
+                  ١. التعريف بالكتاب ومنهجه
+                </h4>
+                <p className="text-sm text-[#3F433E] dark:text-[#CFD5D0] leading-8">
+                  يُعدّ كتاب «{readerBook.book.title}» من المصادر الأساسية المرتبطة بمدرسة{' '}
+                  {readerBook.imam.name} ({readerBook.imam.lifespanHijri}) في باب {readerBook.book.category}.
+                  يركّز المنهج العلمي فيه على ربط المسائل بالأدلة الشرعية وفهم مقاصد العبادة والأخلاق، مما يجعله دليلاً عملياً لطالب العلم والقارئ المسلم في حياته اليومية.
+                </p>
+              </div>
+
+              <div className="rounded-2xl bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/8 dark:border-white/8 p-5 space-y-2">
+                <h4 className="text-sm font-semibold text-[#14533C] dark:text-[#66C7A3]">
+                  ٢. أبرز المحاور والفوائد للقراءة
+                </h4>
+                <ul className="space-y-2 text-sm text-[#3F433E] dark:text-[#CFD5D0] leading-7 list-disc pr-5">
+                  <li>ترسيخ الإخلاص والمتابعة للنبي ﷺ في العبادات والمعاملات.</li>
+                  <li>بيان التدرج واليسر في الفهم الفقهي والتربوي عند {readerBook.imam.name}.</li>
+                  <li>
+                    العناية بأدب الخلاف واحترام أقوال الأئمة والعلماء، مسترشدين بأثره:{' '}
+                    «{readerBook.imam.quote}».
+                  </li>
+                </ul>
+              </div>
+
+              <div className="rounded-2xl bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/8 dark:border-white/8 p-5 space-y-2">
+                <h4 className="text-sm font-semibold text-[#14533C] dark:text-[#66C7A3]">
+                  ٣. من مناقب المؤلِّف وروحه العلمية
+                </h4>
+                <p className="text-sm text-[#3F433E] dark:text-[#CFD5D0] leading-8">
+                  {readerBook.imam.summary}
+                </p>
+                <div className="pt-2 flex flex-wrap gap-2">
+                  {readerBook.imam.virtues.map((v, idx) => (
+                    <div
+                      key={idx}
+                      className="text-xs rounded-lg bg-white dark:bg-[#121A17] border border-[#181A18]/8 dark:border-white/8 px-3 py-2 text-[#4F534E] dark:text-[#C5CBC6]"
+                    >
+                      {v}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => setReaderBook(null)}
+                className="px-5 py-2.5 rounded-xl bg-[#14533C] text-white text-xs font-medium hover:bg-[#0f422f]"
+              >
+                إغلاق القارئ
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

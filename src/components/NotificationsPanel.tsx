@@ -14,11 +14,11 @@ import {
   RotateCcw,
   RefreshCw,
   Sparkles,
-  Download,
 } from 'lucide-react';
 import type { CalculationMethodId, CityInfo, NotificationSettings, PrayerKey } from '../types';
 import { CALCULATION_METHODS, CITIES, PRAYER_LABELS } from '../utils/prayerTimes';
 import { ADHAN_VOICES } from '../data/adhanVoices';
+import { playOfflineAdhanTone, stopOfflineAdhanTone, unlockAudioEngine } from '../utils/sound';
 
 interface NotificationsPanelProps {
   isOpen: boolean;
@@ -30,6 +30,8 @@ interface NotificationsPanelProps {
   onRequestPermission: () => void;
   onTestNotification: () => void;
   onTestSalawat: () => void;
+  onTestIstighfar: () => void;
+  onTestNafaha: () => void;
   onTestAdhan: (voiceId: NotificationSettings['adhanVoiceId']) => void;
   onCheckUpdate: () => void;
   onOpenWhatsNew: () => void;
@@ -41,6 +43,10 @@ interface NotificationsPanelProps {
   onSelectMethod: (method: CalculationMethodId) => void;
   hijriOffset: number;
   onChangeHijriOffset: (offset: number) => void;
+  pushActive?: boolean;
+  pushBusy?: boolean;
+  onEnableBackgroundPush?: () => void;
+  onTestAdhanNotification?: (voiceId: NotificationSettings['adhanVoiceId']) => void;
 }
 
 const NOTIF_PRAYERS: Exclude<PrayerKey, 'sunrise'>[] = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'];
@@ -85,6 +91,8 @@ export function NotificationsPanel({
   onRequestPermission,
   onTestNotification,
   onTestSalawat,
+  onTestIstighfar,
+  onTestNafaha,
   onTestAdhan,
   onCheckUpdate,
   onOpenWhatsNew,
@@ -96,15 +104,22 @@ export function NotificationsPanel({
   onSelectMethod,
   hijriOffset,
   onChangeHijriOffset,
+  pushActive = false,
+  pushBusy = false,
+  onEnableBackgroundPush,
+  onTestAdhanNotification,
 }: NotificationsPanelProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('adhan');
   const [previewVoiceId, setPreviewVoiceId] = useState<string | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
   useEffect(() => {
-    if (!isOpen && previewAudioRef.current) {
-      previewAudioRef.current.pause();
-      setPreviewVoiceId(null);
+    if (!isOpen) {
+      stopOfflineAdhanTone();
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        setPreviewVoiceId(null);
+      }
     }
   }, [isOpen]);
 
@@ -116,6 +131,7 @@ export function NotificationsPanel({
 
   useEffect(() => {
     return () => {
+      stopOfflineAdhanTone();
       if (previewAudioRef.current) {
         previewAudioRef.current.pause();
         previewAudioRef.current.src = '';
@@ -125,20 +141,28 @@ export function NotificationsPanel({
 
   if (!isOpen) return null;
 
-  const togglePreviewVoice = (voiceId: string, url: string) => {
+  const togglePreviewVoice = (voiceId: NotificationSettings['adhanVoiceId'], url: string) => {
+    unlockAudioEngine();
     const audio = previewAudioRef.current;
-    if (!audio) return;
     if (previewVoiceId === voiceId) {
-      audio.pause();
+      stopOfflineAdhanTone();
+      audio?.pause();
       setPreviewVoiceId(null);
       return;
     }
-    audio.src = url;
-    audio.volume = settings.adhanVolume;
-    audio
-      .play()
-      .then(() => setPreviewVoiceId(voiceId))
-      .catch(() => setPreviewVoiceId(null));
+    stopOfflineAdhanTone();
+    setPreviewVoiceId(voiceId);
+    if (audio && navigator.onLine) {
+      audio.src = url;
+      audio.volume = settings.adhanVolume;
+      audio
+        .play()
+        .catch(() => {
+          playOfflineAdhanTone(voiceId, settings.adhanVolume, () => setPreviewVoiceId(null));
+        });
+    } else {
+      playOfflineAdhanTone(voiceId, settings.adhanVolume, () => setPreviewVoiceId(null));
+    }
   };
 
   return (
@@ -147,7 +171,14 @@ export function NotificationsPanel({
         ref={previewAudioRef}
         preload="none"
         onEnded={() => setPreviewVoiceId(null)}
-        onError={() => setPreviewVoiceId(null)}
+        onError={() => {
+          if (previewVoiceId) {
+            const vid = previewVoiceId as NotificationSettings['adhanVoiceId'];
+            playOfflineAdhanTone(vid, settings.adhanVolume, () => setPreviewVoiceId(null));
+          } else {
+            setPreviewVoiceId(null);
+          }
+        }}
       />
       <div className="absolute inset-0" onClick={onClose} aria-hidden="true" />
 
@@ -223,6 +254,56 @@ export function NotificationsPanel({
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {activeTab === 'adhan' && (
             <>
+              {/* Mobile Notification Bar & Background Push Card */}
+              <section className="rounded-2xl bg-gradient-to-l from-[#0E3B2B] to-[#14533C] text-white border border-[#E2C27A]/40 p-4 space-y-2.5 shadow-sm">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#F6DF9F]">
+                      إشعارات شريط الموبايل والخلفية
+                    </h3>
+                    <p className="text-[11px] text-white/85 mt-0.5 leading-relaxed">
+                      لتصلك تنبيهات الأذان و«صلِّ على محمد ﷺ» والاستغفار والنفحات على شريط الإشعارات بصوت واهتزاز حتى لو التطبيق مغلق أو الهاتف مقفل.
+                    </p>
+                  </div>
+                  <span
+                    className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                      permission === 'granted' && pushActive
+                        ? 'bg-[#66C7A3] text-[#092118]'
+                        : permission === 'granted'
+                        ? 'bg-[#E2C27A] text-[#1A160B]'
+                        : 'bg-white/20 text-white'
+                    }`}
+                  >
+                    {permission === 'granted' && pushActive
+                      ? 'مفعّل'
+                      : permission === 'granted'
+                      ? 'جزئي'
+                      : permission === 'denied'
+                      ? 'مرفوض'
+                      : 'غير مفعّل'}
+                  </span>
+                </div>
+                {permission !== 'denied' && permission !== 'unsupported' && onEnableBackgroundPush && (
+                  <button
+                    type="button"
+                    disabled={pushBusy}
+                    onClick={onEnableBackgroundPush}
+                    className="w-full py-2 px-3 rounded-xl bg-[#E2C27A] text-[#111A16] text-xs font-bold hover:bg-[#f0d89d] disabled:opacity-60 transition-colors"
+                  >
+                    {pushBusy
+                      ? 'جاري تفعيل إشعارات الخلفية...'
+                      : permission === 'granted' && pushActive
+                      ? 'تحديث ومزامنة إشعارات شريط الموبايل'
+                      : 'تفعيل إشعارات شريط الموبايل بصوت الآن'}
+                  </button>
+                )}
+                {permission === 'denied' && (
+                  <p className="text-[11px] text-[#F6DF9F]">
+                    الإشعارات محظورة من إعدادات المتصفح. افتح إعدادات الموقع في المتصفح واسمح بالإشعارات لتظهر على الشريط.
+                  </p>
+                )}
+              </section>
+
               {/* Master Adhan Auto-Play */}
               <section className="rounded-2xl bg-white dark:bg-[#141E1A] border border-[#181A18]/10 dark:border-white/10 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-3">
@@ -327,14 +408,29 @@ export function NotificationsPanel({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onTestAdhan(settings.adhanVoiceId)}
-                  className="w-full py-2 px-3 rounded-xl bg-[#14533C] text-white text-xs font-medium hover:bg-[#0f422f] transition-colors inline-flex items-center justify-center gap-1.5"
-                >
-                  <Play className="w-3.5 h-3.5" />
-                  <span>تجربة تشغيل الأذان الآن</span>
-                </button>
+                <div className="grid grid-cols-1 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onTestAdhan(settings.adhanVoiceId)}
+                    className="w-full py-2.5 px-3 rounded-xl bg-[#14533C] text-white text-xs font-semibold hover:bg-[#0f422f] transition-colors inline-flex items-center justify-center gap-1.5 shadow-sm"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>تشغيل فيديو الأذان والدعاء الآن</span>
+                  </button>
+                  {onTestAdhanNotification && (
+                    <button
+                      type="button"
+                      onClick={() => onTestAdhanNotification(settings.adhanVoiceId)}
+                      className="w-full py-2 px-3 rounded-xl border border-[#14533C]/35 text-[#14533C] dark:text-[#66C7A3] bg-[#14533C]/5 text-xs font-semibold hover:bg-[#14533C]/12 transition-colors inline-flex items-center justify-center gap-1.5"
+                    >
+                      <Bell className="w-3.5 h-3.5" />
+                      <span>تجربة إشعار الأذان على شريط الموبايل</span>
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] leading-relaxed text-[#5E625D] dark:text-[#A5AEA8] bg-[#F8F6F1] dark:bg-[#0C1311] border border-[#181A18]/8 dark:border-white/8 rounded-xl p-2.5">
+                  عند تفعيل إشعارات الخلفية تصل تنبيهات الأذان و«صلِّ على محمد ﷺ» والاستغفار والنفحات إلى شريط إشعارات الموبايل بصوت واهتزاز حتى لو كان التطبيق مغلقاً، وبضغطة على إشعار الأذان يفتح فيديو الأذان والدعاء مباشرة بالمؤذن الذي اخترته. ملاحظة: المتصفحات تمنع فتح فيديو ملء الشاشة تلقائياً بدون لمسة والهاتف مقفل (هذا مسموح فقط لتطبيقات المتجر الأصلية).
+                </p>
               </section>
 
               {/* Individual Prayers & Lead Time */}
@@ -538,11 +634,58 @@ export function NotificationsPanel({
                     onChange={(e) => onUpdate({ istighfarIntervalMinutes: Number(e.target.value) })}
                     className="px-2.5 py-1.5 rounded-lg bg-[#F8F6F1] dark:bg-[#0C1311] border border-[#181A18]/12 dark:border-white/12"
                   >
+                    <option value={15}>١٥ دقيقة</option>
                     <option value={30}>٣٠ دقيقة</option>
                     <option value={60}>ساعة</option>
                     <option value={120}>ساعتين</option>
                   </select>
                 </div>
+                <button
+                  type="button"
+                  onClick={onTestIstighfar}
+                  className="w-full py-2 px-3 rounded-xl bg-[#14533C]/10 text-[#14533C] dark:text-[#66C7A3] text-xs font-medium hover:bg-[#14533C]/18 transition-colors"
+                >
+                  تجربة إشعار الاستغفار والتسبيح
+                </button>
+              </section>
+
+              {/* Quranic Nafahat every 5 hours */}
+              <section className="rounded-2xl bg-[#14533C]/6 dark:bg-[#162721] border border-[#14533C]/22 dark:border-[#5DC69F]/25 p-4 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#14533C] dark:text-[#84D4B5]">
+                      نفحات قرآنية (كل ٥ ساعات)
+                    </h3>
+                    <p className="text-[11px] text-[#4F534E] dark:text-[#B4B9B3] mt-0.5">
+                      ترسل لك آية قرآنية مباركة وتأمل لطيف كل ٥ ساعات.
+                    </p>
+                  </div>
+                  <ToggleSwitch
+                    checked={settings.nafahatEnabled}
+                    onChange={(next) => onUpdate({ nafahatEnabled: next })}
+                    label="تفعيل النفحات القرآنية"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#14533C]/12 dark:border-white/8">
+                  <span className="text-[#4F534E] dark:text-[#B4B9B3]">تتكرر كل:</span>
+                  <select
+                    value={settings.nafahatIntervalHours}
+                    onChange={(e) => onUpdate({ nafahatIntervalHours: Number(e.target.value) })}
+                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#0C1311] border border-[#14533C]/20 dark:border-white/15"
+                  >
+                    <option value={3}>٣ ساعات</option>
+                    <option value={5}>٥ ساعات (موصى به)</option>
+                    <option value={8}>٨ ساعات</option>
+                    <option value={12}>١٢ ساعة</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  onClick={onTestNafaha}
+                  className="w-full py-2 px-3 rounded-xl bg-[#14533C] text-white text-xs font-medium hover:bg-[#0f422f] transition-colors"
+                >
+                  تجربة نفحة قرآنية الآن
+                </button>
               </section>
 
               {/* Morning / Evening Adhkar & Quran Wird */}
@@ -688,13 +831,18 @@ export function NotificationsPanel({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-2">
-                  {permission !== 'granted' && permission !== 'unsupported' && (
+                  {permission !== 'denied' && permission !== 'unsupported' && (
                     <button
                       type="button"
-                      onClick={onRequestPermission}
-                      className="flex-1 text-xs font-medium px-3 py-2 rounded-xl bg-[#14533C] text-white hover:bg-[#0f422f] transition-colors whitespace-nowrap"
+                      disabled={pushBusy}
+                      onClick={onEnableBackgroundPush ?? onRequestPermission}
+                      className="flex-1 text-xs font-medium px-3 py-2 rounded-xl bg-[#14533C] text-white hover:bg-[#0f422f] disabled:opacity-60 transition-colors whitespace-nowrap"
                     >
-                      السماح بإشعارات الجهاز
+                      {pushBusy
+                        ? 'جاري التفعيل...'
+                        : permission === 'granted' && pushActive
+                        ? 'مزامنة إشعارات الخلفية'
+                        : 'تفعيل إشعارات شريط الموبايل'}
                     </button>
                   )}
                   <button
@@ -709,7 +857,9 @@ export function NotificationsPanel({
 
                 {permission === 'granted' && (
                   <p className="text-[11px] text-[#14533C] dark:text-[#66C7A3]">
-                    إشعارات الجهاز مفعّلة بنجاح.
+                    {pushActive
+                      ? 'إشعارات شريط الموبايل والخلفية مفعّلة بنجاح.'
+                      : 'إشعارات الجهاز مفعّلة — اضغط زر التفعيل أعلاه لربط إشعارات الخلفية.'}
                   </p>
                 )}
                 {permission === 'denied' && (
@@ -858,50 +1008,9 @@ export function NotificationsPanel({
                 </div>
               </section>
 
-              {/* Download Yaqeen Logo */}
-              <section className="rounded-2xl bg-white dark:bg-[#141E1A] border border-[#181A18]/10 dark:border-white/10 p-4 flex items-center gap-3.5 text-xs">
-                <img
-                  src="/src/assets/images/yaqeen_logo_mark_1797841386479.jpg"
-                  alt="شعار يقين"
-                  className="w-16 h-16 rounded-2xl object-cover border border-[#C9B382]/40 shrink-0 shadow-sm"
-                />
-                <div className="flex-1 space-y-2 min-w-0">
-                  <div>
-                    <h3 className="text-sm font-semibold text-[#181A18] dark:text-[#F2EFE9]">
-                      شعار يقين (اللوجو)
-                    </h3>
-                    <p className="text-[11px] text-[#6B6E68] dark:text-[#9CA5A0]">
-                      احفظ صورة الشعار بجودة عالية لاستخدامها في أي مكان.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    <a
-                      href="/pwa-512x512.png"
-                      download="yaqeen-logo.png"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#14533C] text-white font-medium hover:bg-[#0f422f]"
-                    >
-                      <Download className="w-3 h-3" />
-                      <span>PNG</span>
-                    </a>
-                    <a
-                      href="/src/assets/images/yaqeen_logo_mark_1797841386479.jpg"
-                      download="yaqeen-logo-original.jpg"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#C9B382]/50 text-[#8A6924] dark:text-[#E2C27A] font-medium hover:bg-[#FBF6EA] dark:hover:bg-white/5"
-                    >
-                      <Download className="w-3 h-3" />
-                      <span>JPG</span>
-                    </a>
-                    <a
-                      href="/icon.svg"
-                      download="yaqeen-logo.svg"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#181A18]/15 dark:border-white/15 font-medium hover:bg-[#F4F1EA] dark:hover:bg-white/5"
-                    >
-                      <Download className="w-3 h-3" />
-                      <span>SVG</span>
-                    </a>
-                  </div>
-                </div>
-              </section>
+              <div className="rounded-xl bg-[#FBF6EA] dark:bg-[#1A1711] border border-[#C9B382]/40 p-3 text-[11px] text-[#5A503C] dark:text-[#DFD5BE] leading-relaxed">
+                لأفضل أداء للتنبيهات والأذان: اسمح بإشعارات المتصفح وأبقِ تطبيق يقين مثبّتاً على جهازك. عند غياب الإنترنت يعمل الأذان عبر نغمة تنبيه روحانية مدمجة داخل التطبيق.
+              </div>
 
               <button
                 type="button"

@@ -54,6 +54,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          importScripts: ['/sw-notifications.js'],
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,

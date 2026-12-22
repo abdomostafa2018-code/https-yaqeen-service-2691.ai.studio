@@ -118,14 +118,35 @@ const STARTER_QUESTIONS = [
   'اذكر لي أذكاراً قصيرة لها أجر عظيم.',
 ];
 
+const ASK_STORAGE_KEY = 'yaqeen_ask_chat_history_v2';
+
 export function AskYaqeenAIView() {
   const isOnline = useOnlineStatus();
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    try {
+      const raw = localStorage.getItem(ASK_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as ChatMessage[];
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return [];
+  });
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(ASK_STORAGE_KEY, JSON.stringify(messages.slice(-80)));
+    } catch {
+      // ignore storage quota
+    }
+  }, [messages]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -237,11 +258,16 @@ export function AskYaqeenAIView() {
             onClick={() => {
               setMessages([]);
               setErrorMsg(null);
+              try {
+                localStorage.removeItem(ASK_STORAGE_KEY);
+              } catch {
+                // ignore
+              }
             }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#181A18]/12 dark:border-white/12 text-xs font-medium hover:bg-[#EFECE5] dark:hover:bg-white/10 self-start sm:self-auto"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>محادثة جديدة</span>
+            <span>مسح المحادثة</span>
           </button>
         )}
       </div>

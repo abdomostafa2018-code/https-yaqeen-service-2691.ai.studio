@@ -12,6 +12,8 @@ import {
   Palette,
   Download,
   Star,
+  X,
+  Loader2,
 } from 'lucide-react';
 import type { HadithSubTab } from '../types';
 import {
@@ -25,8 +27,9 @@ import {
 } from '../data/adhkarData';
 import { COMPREHENSIVE_DUAS, HADITH_LIST, type DuaEntry, type HadithItem } from '../data/hadithDuasData';
 import { ASMA_UL_HUSNA } from '../data/asmaUlHusna';
-import { RUQYAH_GUIDELINES, RUQYAH_ITEMS } from '../data/ruqyahData';
+import { RUQYAH_GUIDELINES, RUQYAH_ITEMS, type RuqyahItem } from '../data/ruqyahData';
 import { normalizeArabic, toArabicIndic } from '../data/quranData';
+import { fetchSingleSurahFull, getSurahFromDb } from '../utils/quranDb';
 
 interface HadithAdhkarViewProps {
   activeTab: HadithSubTab;
@@ -51,6 +54,7 @@ const DUA_CATEGORIES: Array<'الكل' | 'المفضلة' | DuaEntry['category']
   'قرآنية',
   'نبوية',
   'تفريج الكرب',
+  'الهم والحزن',
   'الرزق والعلم',
   'الوالدان والأهل',
   'الشفاء والمغفرة',
@@ -115,8 +119,43 @@ export function HadithAdhkarView({
     }
   });
 
-  // Asma ul Husna search state
+  // Asma ul Husna search & selected state
   const [asmaSearch, setAsmaSearch] = useState('');
+  const [activeAsmaNum, setActiveAsmaNum] = useState<number | null>(null);
+
+  // Focused Ruqyah Ayah modal state (opens ONLY the intended ayah range, NOT the whole surah)
+  const [ruqyahModalItem, setRuqyahModalItem] = useState<RuqyahItem | null>(null);
+  const [ruqyahModalAyahs, setRuqyahModalAyahs] = useState<{ numberInSurah: number; text: string }[]>([]);
+  const [ruqyahModalLoading, setRuqyahModalLoading] = useState(false);
+  const [ruqyahModalError, setRuqyahModalError] = useState<string | null>(null);
+
+  const openRuqyahAyahModal = async (item: RuqyahItem) => {
+    if (!item.surahNumber) return;
+    setRuqyahModalItem(item);
+    setRuqyahModalAyahs([]);
+    setRuqyahModalError(null);
+    setRuqyahModalLoading(true);
+    const from = item.ayahFrom ?? 1;
+    const to = item.ayahTo ?? from;
+    try {
+      let surah = await getSurahFromDb(item.surahNumber);
+      if (!surah || surah.isPartial || surah.ayahs.length < to) {
+        surah = await fetchSingleSurahFull(item.surahNumber);
+      }
+      const selected = surah.ayahs
+        .filter((a) => a.numberInSurah >= from && a.numberInSurah <= to)
+        .map((a) => ({ numberInSurah: a.numberInSurah, text: a.text }));
+      if (selected.length === 0) {
+        setRuqyahModalError('تعذّر تحميل هذه الآيات الآن.');
+      } else {
+        setRuqyahModalAyahs(selected);
+      }
+    } catch {
+      setRuqyahModalError('تعذّر تحميل الآيات حالياً (تحقق من الاتصال بالإنترنت أو افتح السورة).');
+    } finally {
+      setRuqyahModalLoading(false);
+    }
+  };
 
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -801,7 +840,7 @@ export function HadithAdhkarView({
         </div>
       )}
 
-      {/* 5. 99 Names of Allah (أسماء الله الحسنى) */}
+      {/* 5. 99 Names of Allah (أسماء الله الحسنى): ALL names grouped together at top, ALL meanings organized separately at bottom */}
       {activeTab === 'asma' && (
         <div className="space-y-6">
           <div className="rounded-2xl bg-[#FBF6EA] dark:bg-[#181611] border border-[#C9B382]/45 p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -810,7 +849,7 @@ export function HadithAdhkarView({
                 أسماء الله الحسنى ({ASMA_UL_HUSNA.length} اسماً)
               </h2>
               <p className="mt-1 text-xs sm:text-sm text-[#5A503C] dark:text-[#DED3BA]">
-                «وَلِلَّهِ الْأَسْمَاءُ الْحُسْنَىٰ فَادْعُوهُ بِهَا» — اضغط للنسخ أو لتصميم بطاقة بأي اسم.
+                «وَلِلَّهِ الْأَسْمَاءُ الْحُسْنَىٰ فَادْعُوهُ بِهَا» — جُمعت الأسماء كلها معاً بالأعلى، ومعانيها مرتّبة ومنفصلة بالأسفل.
               </p>
             </div>
             <div className="relative w-full md:w-72">
@@ -830,53 +869,115 @@ export function HadithAdhkarView({
               لا توجد نتائج مطابقة لبحثك.
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredAsma.map((item) => {
-                const copyKey = `asma-${item.number}`;
-                return (
-                  <article
-                    key={item.number}
-                    className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-5 flex flex-col justify-between hover:border-[#14533C]/35 dark:hover:border-[#5DC69F]/35 transition-colors"
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="w-7 h-7 rounded-lg bg-[#14533C]/10 dark:bg-[#5DC69F]/15 text-[#14533C] dark:text-[#66C7A3] text-xs font-semibold flex items-center justify-center tabular-nums">
-                          {item.number}
+            <>
+              {/* Top Section: ALL 99 Names Grouped Together */}
+              <section className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-5 sm:p-6">
+                <div className="flex items-center justify-between gap-2 mb-4 pb-3 border-b border-[#181A18]/8 dark:border-white/8">
+                  <h3 className="text-base font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+                    الأسماء التسعة والتسعون مجتمعةً
+                  </h3>
+                  <span className="text-xs text-[#6B6E68] dark:text-[#9CA5A0]">
+                    اضغط على أي اسم للانتقال لمعناه بالأسفل
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
+                  {filteredAsma.map((item) => {
+                    const isActive = activeAsmaNum === item.number;
+                    return (
+                      <button
+                        key={item.number}
+                        type="button"
+                        onClick={() => {
+                          setActiveAsmaNum(item.number);
+                          document
+                            .getElementById(`asma-meaning-${item.number}`)
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }}
+                        className={`rounded-xl border px-3 py-3 text-center transition-all flex flex-col items-center justify-center gap-1 ${
+                          isActive
+                            ? 'bg-[#14533C] text-white border-[#14533C] shadow-sm'
+                            : 'bg-[#F8F6F1] dark:bg-[#0D1412] border-[#181A18]/8 dark:border-white/10 hover:border-[#14533C]/45'
+                        }`}
+                      >
+                        <span
+                          className={`text-[10px] font-semibold tabular-nums ${
+                            isActive ? 'text-[#E2C27A]' : 'text-[#9A7B3E] dark:text-[#E2C27A]'
+                          }`}
+                        >
+                          {toArabicIndic(item.number)}
                         </span>
-                        <span className="text-[11px] text-[#9A7B3E] dark:text-[#E2C27A] font-medium">
-                          من أسماء الله الحسنى
+                        <span
+                          className={`font-editorial text-2xl font-bold leading-snug ${
+                            isActive ? 'text-white' : 'text-[#14533C] dark:text-[#84D4B5]'
+                          }`}
+                        >
+                          {item.name}
                         </span>
-                      </div>
-                      <h3 className="mt-3 font-editorial text-3xl font-bold text-[#14533C] dark:text-[#84D4B5]">
-                        {item.name}
-                      </h3>
-                      <p className="mt-2 text-sm text-[#4F534E] dark:text-[#B9BFBA] leading-relaxed">
-                        {item.meaning}
-                      </p>
-                    </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
 
-                    <div className="mt-4 pt-3 border-t border-[#181A18]/6 dark:border-white/6 flex items-center gap-4 text-xs">
-                      <button
-                        type="button"
-                        onClick={() => handleCopy(`${item.name}: ${item.meaning}`, copyKey)}
-                        className="inline-flex items-center gap-1 text-[#5E625D] dark:text-[#B4B9B3] hover:text-[#14533C] dark:hover:text-[#66C7A3]"
+              {/* Bottom Section: ALL Meanings Organized Separately in Aligned Bottom Rows */}
+              <section className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 overflow-hidden">
+                <div className="px-5 sm:px-6 py-4 bg-[#FBF6EA] dark:bg-[#181611] border-b border-[#C9B382]/35">
+                  <h3 className="text-base font-semibold text-[#1E1A12] dark:text-[#F2EAD8]">
+                    معاني أسماء الله الحسنى مرتّبةً
+                  </h3>
+                  <p className="text-xs text-[#5A503C] dark:text-[#CFC5B0] mt-0.5">
+                    مرجع منظّم لأسماء الله ومعانيها بترتيب موحّد في صفوف متناسقة أسفل الصفحة.
+                  </p>
+                </div>
+
+                <div className="divide-y divide-[#181A18]/8 dark:divide-white/8">
+                  {filteredAsma.map((item) => {
+                    const copyKey = `asma-${item.number}`;
+                    const isActive = activeAsmaNum === item.number;
+                    return (
+                      <div
+                        key={item.number}
+                        id={`asma-meaning-${item.number}`}
+                        className={`px-5 sm:px-6 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 transition-colors ${
+                          isActive ? 'bg-[#14533C]/8 dark:bg-[#1E5C46]/25' : ''
+                        }`}
                       >
-                        {copiedId === copyKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        <span>{copiedId === copyKey ? 'نُسخ' : 'نسخ'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenCardMaker(`${item.name}\n${item.meaning}`, `أسماء الله الحسنى · ${item.number}`)}
-                        className="inline-flex items-center gap-1 text-[#9A7B3E] dark:text-[#E2C27A] hover:underline"
-                      >
-                        <Palette className="w-3.5 h-3.5" />
-                        <span>بطاقة</span>
-                      </button>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
+                        <div className="flex items-start sm:items-center gap-3 min-w-0 flex-1">
+                          <span className="w-7 h-7 rounded-lg bg-[#14533C]/10 dark:bg-[#5DC69F]/15 text-[#14533C] dark:text-[#66C7A3] text-xs font-semibold flex items-center justify-center shrink-0 tabular-nums">
+                            {toArabicIndic(item.number)}
+                          </span>
+                          <span className="font-editorial text-xl font-bold text-[#14533C] dark:text-[#84D4B5] shrink-0 sm:w-28">
+                            {item.name}
+                          </span>
+                          <p className="text-sm text-[#4F534E] dark:text-[#C5CBC6] leading-relaxed">
+                            {item.meaning}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-3 shrink-0 text-xs self-end sm:self-center">
+                          <button
+                            type="button"
+                            onClick={() => handleCopy(`${item.name}: ${item.meaning}`, copyKey)}
+                            className="inline-flex items-center gap-1 text-[#5E625D] dark:text-[#B4B9B3] hover:text-[#14533C] dark:hover:text-[#66C7A3]"
+                          >
+                            {copiedId === copyKey ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                            <span>{copiedId === copyKey ? 'نُسخ' : 'نسخ'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onOpenCardMaker(`${item.name}\n${item.meaning}`, `أسماء الله الحسنى · ${item.number}`)}
+                            className="inline-flex items-center gap-1 text-[#9A7B3E] dark:text-[#E2C27A] hover:underline"
+                          >
+                            <Palette className="w-3.5 h-3.5" />
+                            <span>بطاقة</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            </>
           )}
         </div>
       )}
@@ -983,14 +1084,14 @@ export function HadithAdhkarView({
                     </div>
 
                     <div className="flex items-center gap-3">
-                      {item.surahNumber && onOpenSurah && (
+                      {item.surahNumber && (
                         <button
                           type="button"
-                          onClick={() => onOpenSurah(item.surahNumber!)}
-                          className="inline-flex items-center gap-1 font-medium text-[#14533C] dark:text-[#66C7A3] hover:underline"
+                          onClick={() => void openRuqyahAyahModal(item)}
+                          className="inline-flex items-center gap-1 font-semibold text-[#14533C] dark:text-[#66C7A3] hover:underline"
                         >
                           <BookOpen className="w-3.5 h-3.5" />
-                          <span>فتح السورة</span>
+                          <span>عرض {item.ayahRangeLabel ?? 'الآية المقصودة'}</span>
                         </button>
                       )}
                       <button
@@ -1017,6 +1118,103 @@ export function HadithAdhkarView({
               );
             })}
           </div>
+
+          {/* Focused Ruqyah Ayah Modal — opens ONLY the intended verse(s), never the entire surah */}
+          {ruqyahModalItem && (
+            <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+              <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-3xl bg-white dark:bg-[#121A17] border border-[#181A18]/12 dark:border-white/12 p-6 sm:p-7 space-y-5 shadow-2xl">
+                <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#181A18]/8 dark:border-white/8">
+                  <div>
+                    <p className="text-xs font-medium text-[#9A7B3E] dark:text-[#E2C27A]">
+                      الآيات المقصودة فقط · {ruqyahModalItem.source}
+                    </p>
+                    <h3 className="mt-1 text-lg sm:text-xl font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+                      {ruqyahModalItem.title}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRuqyahModalItem(null)}
+                    className="w-9 h-9 rounded-lg hover:bg-[#F3F0EA] dark:hover:bg-white/10 flex items-center justify-center shrink-0"
+                    aria-label="إغلاق"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {ruqyahModalLoading ? (
+                  <div className="py-12 flex flex-col items-center justify-center gap-3 text-sm text-[#5E625D] dark:text-[#A5AEA8]">
+                    <Loader2 className="w-6 h-6 animate-spin text-[#14533C] dark:text-[#66C7A3]" />
+                    <span>جاري تحميل الآيات المقصودة...</span>
+                  </div>
+                ) : ruqyahModalError ? (
+                  <div className="rounded-xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300/60 p-4 text-sm text-amber-900 dark:text-amber-200">
+                    {ruqyahModalError}
+                  </div>
+                ) : (
+                  <div className="rounded-2xl bg-[#FBF6EA] dark:bg-[#17150F] border border-[#C9B382]/40 p-5 sm:p-6">
+                    <p className="font-quran text-2xl sm:text-[26px] leading-[2.3] text-[#14533C] dark:text-[#9BE2C6] text-justify">
+                      {ruqyahModalAyahs.map((a) => (
+                        <span key={a.numberInSurah}>
+                          {a.text}{' '}
+                          <span className="text-lg text-[#9A7B3E] dark:text-[#E2C27A]">
+                            ﴿{toArabicIndic(a.numberInSurah)}﴾{' '}
+                          </span>
+                        </span>
+                      ))}
+                    </p>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  <div className="flex items-center gap-2">
+                    {ruqyahModalAyahs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopy(
+                            ruqyahModalAyahs
+                              .map((a) => `${a.text} (${a.numberInSurah})`)
+                              .join(' '),
+                            'rq-modal-copy'
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#14533C] text-white text-xs font-medium hover:bg-[#0f422f]"
+                      >
+                        {copiedId === 'rq-modal-copy' ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedId === 'rq-modal-copy' ? 'نُسخت الآيات' : 'نسخ الآيات'}</span>
+                      </button>
+                    )}
+                    {ruqyahModalItem.surahNumber && onOpenSurah && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const s = ruqyahModalItem.surahNumber!;
+                          setRuqyahModalItem(null);
+                          onOpenSurah(s);
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#181A18]/15 dark:border-white/15 text-xs font-medium hover:bg-[#F3F0EA] dark:hover:bg-white/10"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        <span>فتح السورة كاملة</span>
+                      </button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRuqyahModalItem(null)}
+                    className="px-4 py-2 rounded-xl border border-[#181A18]/15 dark:border-white/15 text-xs font-medium"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

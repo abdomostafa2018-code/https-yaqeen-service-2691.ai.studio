@@ -59,8 +59,15 @@ import {
   gregorianToHijri,
 } from '../utils/hijriCalendar';
 import { RAIN_DUAS } from '../data/quranData';
+import { QURANIC_NAFAHAT } from '../data/adhanVoices';
+import { NEW_NAV_BADGES } from '../data/changelog';
 import { HEART_STATES } from '../data/heartStatesData';
-import { startGentleRain, stopGentleRain } from '../utils/sound';
+import {
+  setGentleRainVolume,
+  startGentleRain,
+  stopGentleRain,
+  unlockAudioEngine,
+} from '../utils/sound';
 import { VerseVideoPlayer } from './VerseVideoPlayer';
 import { NightBlessingsTimeline } from './NightBlessingsTimeline';
 import { TimeOfDayHorizonBanner } from './TimeOfDayHorizonBanner';
@@ -122,10 +129,13 @@ export function HomeView({
   const [showSettings, setShowSettings] = useState(false);
   const [rainActive, setRainActive] = useState(false);
   const [rainAudioOn, setRainAudioOn] = useState(false);
+  const [rainVolume, setRainVolume] = useState(0.75);
   const [activeRainDuaIdx, setActiveRainDuaIdx] = useState(0);
+  const [nafahaIdx, setNafahaIdx] = useState(() => Math.floor(Date.now() / (5 * 60 * 60 * 1000)) % QURANIC_NAFAHAT.length);
   const [activeHeartId, setActiveHeartId] = useState<string>(HEART_STATES[0].id);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const activeHeart = HEART_STATES.find((h) => h.id === activeHeartId) ?? HEART_STATES[0];
+  const currentNafaha = QURANIC_NAFAHAT[nafahaIdx % QURANIC_NAFAHAT.length];
 
   const hijriToday = gregorianToHijri(now, hijriOffset);
   const upcomingOccasions = getUpcomingOccasions(now, hijriOffset);
@@ -215,7 +225,10 @@ export function HomeView({
       stopGentleRain();
       setRainAudioOn(false);
     } else {
-      const ok = startGentleRain();
+      unlockAudioEngine();
+      const targetVol = rainVolume <= 0.02 ? 0.7 : rainVolume;
+      if (rainVolume <= 0.02) setRainVolume(targetVol);
+      const ok = startGentleRain(targetVol);
       setRainAudioOn(ok);
       setRainActive(true);
     }
@@ -522,6 +535,41 @@ export function HomeView({
         </button>
       </section>
 
+      {/* Quranic Nafahat Card — Every 5 Hours */}
+      <section className="rounded-2xl bg-gradient-to-l from-[#0E3B2B] via-[#14533C] to-[#1A4B3B] text-white p-5 sm:p-6 border border-[#E2C27A]/30 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/15">
+          <div className="inline-flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-[#E2C27A]" />
+            <span className="text-xs font-semibold text-[#E2C27A]">نفحات قرآنية · تتجدد كل ٥ ساعات</span>
+            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#E2C27A] text-[#0D211B]">NEW</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleCopy(`${currentNafaha.text} (${currentNafaha.source})`, 'nafaha')}
+              className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-lg bg-white/12 hover:bg-white/20 transition-colors"
+            >
+              {copiedId === 'nafaha' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+              <span>{copiedId === 'nafaha' ? 'نُسخت' : 'نسخ'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setNafahaIdx((i) => (i + 1) % QURANIC_NAFAHAT.length)}
+              className="text-[11px] px-2.5 py-1 rounded-lg bg-[#E2C27A] text-[#0D211B] font-semibold hover:bg-[#ecd399] transition-colors"
+            >
+              نفحة أخرى
+            </button>
+          </div>
+        </div>
+        <p className="mt-4 font-quran text-2xl sm:text-[26px] leading-[1.9] text-[#FBF8EE]">
+          ﴿ {currentNafaha.text} ﴾
+        </p>
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-white/85">
+          <span>{currentNafaha.reflection}</span>
+          <span className="text-[#E2C27A] font-medium shrink-0">{currentNafaha.source}</span>
+        </div>
+      </section>
+
       {/* Astronomical Night Blessings & Last Third Timeline */}
       <NightBlessingsTimeline now={now} todayTimes={todayTimes} />
 
@@ -722,11 +770,34 @@ export function HomeView({
               <button
                 type="button"
                 onClick={toggleRainAudio}
-                className="inline-flex items-center gap-1.5 text-xs font-medium px-3.5 py-2 rounded-lg bg-black/30 border border-white/20 text-[#DCE6EE] hover:bg-white/15 transition-colors whitespace-nowrap"
+                className={`inline-flex items-center gap-1.5 text-xs font-medium px-3.5 py-2 rounded-lg border transition-colors whitespace-nowrap ${
+                  rainAudioOn
+                    ? 'bg-[#D4B46E] border-[#D4B46E] text-[#11191D]'
+                    : 'bg-black/30 border-white/20 text-[#DCE6EE] hover:bg-white/15'
+                }`}
               >
                 {rainAudioOn ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
                 <span>{rainAudioOn ? 'كتم صوت المطر' : 'صوت المطر الهادئ'}</span>
               </button>
+              <div className="flex items-center gap-2 bg-black/30 border border-white/20 rounded-lg px-2.5 py-1.5">
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={rainVolume}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setRainVolume(v);
+                    setGentleRainVolume(v);
+                  }}
+                  className="w-16 sm:w-20 accent-[#D4B46E] cursor-pointer"
+                  aria-label="مستوى صوت المطر"
+                />
+                <span className="text-[10px] tabular-nums text-[#DCE6EE] w-7 text-left">
+                  {Math.round(rainVolume * 100)}%
+                </span>
+              </div>
             </div>
           </div>
 
@@ -794,14 +865,57 @@ export function HomeView({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {[
             {
+              title: 'الأربعين النووية',
+              desc: 'نصّ الأحاديث النبوية مع شرحها وترجمة راويها، والاستماع الصوتي وروابط الشرح المرئي في تصميم مريح للقراءة.',
+              icon: BookOpen,
+              isNew: true,
+              action: () => onNavigate('nawawi'),
+            },
+            {
+              title: 'تعلم القرآن الكريم',
+              desc: 'خطط تعلم وحفظ القرآن الكريم بتتبع التقدم ومواضيع القرآن الكريم المرتّبة.',
+              icon: BookOpen,
+              isNew: true,
+              action: () => onNavigate('learn'),
+            },
+            {
+              title: 'أدوات القرآن والمعرفة',
+              desc: 'اختبار الحفظ، تعليم القرآن للأطفال، فتاوى وأحكام، إحصائيات القرآن، قواعد التجويد، سجدات التلاوة، ودعاء ختم القرآن.',
+              icon: Sparkles,
+              isNew: true,
+              action: () => onNavigate('tools'),
+            },
+            {
+              title: 'اختبر معلوماتك في القرآن الكريم',
+              desc: 'اختبار تفاعلي من ٥ إلى ٥٠ سؤالاً متجدداً بمستويات سهل ومتوسط وصعب مع الرقم المرجعي لكل سؤال.',
+              icon: Trophy,
+              isNew: true,
+              action: () => onNavigate('quran-quiz'),
+            },
+            {
+              title: 'الدعاء للمتوفي والصدقة الجارية',
+              desc: 'أنشئ بطاقة صدقة جارية للمتوفي مع أدعية وختمة قرآن وصورة اختيارية جاهزة للمشاركة والنشر.',
+              icon: Heart,
+              isNew: true,
+              action: () => onNavigate('deceased'),
+            },
+            {
+              title: 'ويدجت يقين للشاشة',
+              desc: 'معاينة ويدجت آيات وأدعية وأذكار متجددة مع إمكانية تثبيت ويدجت مصغّر عائم وطريقة إضافته للشاشة الرئيسية.',
+              icon: Star,
+              isNew: true,
+              action: () => onNavigate('widget'),
+            },
+            {
               title: 'الإعدادات والتنبيهات',
-              desc: 'تفعيل صوت الأذان واختيار المؤذن، تذكير «صلِّ على محمد ﷺ»، الاستغفار، قيام الليل، حجم الخط، والتحقق من التحديثات.',
+              desc: 'تفعيل صوت الأذان واختيار المؤذن، تذكير «صلِّ على محمد ﷺ»، الاستغفار، النفحات القرآنية كل ٥ ساعات، والتحديثات.',
               icon: Settings,
+              isNew: NEW_NAV_BADGES.has('settings'),
               action: onOpenSettings,
             },
             {
               title: 'اسأل يقين',
-              desc: 'اطرح أي سؤال في القرآن أو العبادات أو الأذكار أو السيرة وسيرد عليك يقين بإجابة واضحة وموثوقة.',
+              desc: 'محادثة مفتوحة ومتواصلة في القرآن والعبادات والأذكار والسيرة مع حفظ سجل المحادثة تلقائياً.',
               icon: Sparkles,
               action: () => onNavigate('ask-ai'),
             },
@@ -959,8 +1073,15 @@ export function HomeView({
                 className="group text-right rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 hover:border-[#14533C]/40 dark:hover:border-[#5DC69F]/40 transition-colors flex flex-col justify-between"
               >
                 <div>
-                  <div className="w-10 h-10 rounded-xl bg-[#14533C]/10 dark:bg-[#5DC69F]/15 text-[#14533C] dark:text-[#66C7A3] flex items-center justify-center">
-                    <Icon className="w-5 h-5" />
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="w-10 h-10 rounded-xl bg-[#14533C]/10 dark:bg-[#5DC69F]/15 text-[#14533C] dark:text-[#66C7A3] flex items-center justify-center">
+                      <Icon className="w-5 h-5" />
+                    </div>
+                    {'isNew' in item && item.isNew && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#D4B46E] text-[#111A16] tracking-wide">
+                        NEW جديد
+                      </span>
+                    )}
                   </div>
                   <h3 className="mt-4 text-lg font-semibold text-[#181A18] dark:text-[#F2EFE9] group-hover:text-[#14533C] dark:group-hover:text-[#66C7A3] transition-colors">
                     {item.title}

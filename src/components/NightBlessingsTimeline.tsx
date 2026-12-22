@@ -106,24 +106,37 @@ export function NightBlessingsTimeline({ now, todayTimes }: NightBlessingsTimeli
         )}
       </div>
 
-      {/* Night Visual Bar */}
-      <div className="space-y-2">
-        <div className="relative h-3 w-full rounded-full overflow-hidden flex bg-[#ECE8E0] dark:bg-white/8">
-          <div className="h-full w-1/2 bg-[#254E40]/35 dark:bg-[#2F6A55]/45" title="النصف الأول من الليل" />
+      {/* Night Visual Bar with Clear Current Time Arrow */}
+      <div className="space-y-2 pt-5">
+        <div className="relative h-4 w-full rounded-full overflow-visible flex bg-[#ECE8E0] dark:bg-white/10">
+          <div className="h-full w-1/2 rounded-r-full bg-[#254E40]/35 dark:bg-[#2F6A55]/45" title="النصف الأول من الليل" />
           <div className="h-full w-1/6 bg-[#254E40]/60 dark:bg-[#3A8469]/65" title="بعد منتصف الليل" />
-          <div className="h-full w-1/3 bg-[#14533C] dark:bg-[#5DC69F]/85" title="الثلث الأخير من الليل" />
-          {isNightNow && (
+          <div className="h-full w-1/3 rounded-l-full bg-[#14533C] dark:bg-[#5DC69F]/85" title="الثلث الأخير من الليل" />
+          {isNightNow ? (
             <div
-              className="absolute top-1/2 -translate-y-1/2 w-3.5 h-3.5 rounded-full bg-[#D4B46E] border-2 border-white dark:border-[#0B110F] shadow-md transition-all duration-500"
-              style={{ right: `calc(${nightProgressPct}% - 7px)` }}
-              title="الوقت الآن"
-            />
+              className="absolute -top-6 flex flex-col items-center pointer-events-none transition-all duration-500 z-10"
+              style={{ right: `calc(${Math.max(4, Math.min(96, nightProgressPct))}% - 18px)` }}
+              title="موقع الوقت الآن"
+            >
+              <span className="px-1.5 py-0.5 rounded bg-[#D4B46E] text-[#171207] text-[10px] font-bold leading-none shadow-md whitespace-nowrap">
+                الآن
+              </span>
+              <span
+                className="w-0 h-0 border-l-[6px] border-r-[6px] border-t-[8px] border-l-transparent border-r-transparent border-t-[#D4B46E]"
+                aria-hidden="true"
+              />
+              <span className="w-1 h-5 rounded-full bg-[#D4B46E] ring-2 ring-white dark:ring-[#0B110F] shadow" />
+            </div>
+          ) : (
+            <div className="absolute -top-6 right-1 flex items-center gap-1 text-[10px] font-semibold text-[#9A7B3E] dark:text-[#E2C27A]">
+              <span>▾ يبدأ المؤشر مع دخول المغرب ({formatTimeAr(new Date(nightStartMs))})</span>
+            </div>
           )}
         </div>
-        <div className="flex items-center justify-between text-[11px] text-[#6B6E68] dark:text-[#9CA5A0] tabular-nums">
+        <div className="flex items-center justify-between text-[11px] text-[#6B6E68] dark:text-[#9CA5A0] tabular-nums pt-1">
           <span>المغرب {formatTimeAr(new Date(nightStartMs))}</span>
           <span className="hidden sm:inline">منتصف الليل {formatTimeAr(new Date(midnightMs))}</span>
-          <span className="text-[#14533C] dark:text-[#66C7A3] font-medium">
+          <span className="text-[#14533C] dark:text-[#66C7A3] font-semibold">
             الثلث الأخير {formatTimeAr(new Date(lastThirdMs))}
           </span>
           <span>الفجر {formatTimeAr(new Date(nightEndMs))}</span>

@@ -1,17 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { Radio, Play, Pause, Volume2, VolumeX, RefreshCw, AlertCircle, WifiOff } from 'lucide-react';
+import { Radio, Play, Pause, Volume2, VolumeX, RefreshCw, AlertCircle, WifiOff, Loader2 } from 'lucide-react';
+import type { RadioStation } from '../types';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
 
-interface RadioStation {
-  id: string;
-  country: string;
-  name: string;
-  subtitle: string;
-  streams: string[];
-  accentBg: string;
-}
-
-const RADIO_STATIONS: RadioStation[] = [
+export const RADIO_STATIONS: RadioStation[] = [
   {
     id: 'egypt-cairo',
     country: 'مصر',
@@ -52,119 +43,58 @@ const RADIO_STATIONS: RadioStation[] = [
     streams: ['https://qurango.net/radio/roqiah'],
     accentBg: 'from-[#13262E] to-[#1D4A59]',
   },
+  {
+    id: 'tafsir-radio',
+    country: 'تدبر',
+    name: 'إذاعة التفسير وعلوم القرآن',
+    subtitle: 'دروس وتفسير ميسّر لآيات القرآن الكريم على مدار اليوم.',
+    streams: ['https://qurango.net/radio/tafseer'],
+    accentBg: 'from-[#1F2418] to-[#3B4B28]',
+  },
+  {
+    id: 'adhkar-radio',
+    country: 'أذكار',
+    name: 'إذاعة أذكار الصباح والمساء والأدعية',
+    subtitle: 'بث هادئ ومتواصل للأذكار الصحيحة والأدعية المأثورة.',
+    streams: ['https://qurango.net/radio/athkar'],
+    accentBg: 'from-[#1C1A29] to-[#3B355C]',
+  },
 ];
 
-export function QuranRadioPanel() {
+interface QuranRadioPanelProps {
+  activeStation: RadioStation | null;
+  status: 'idle' | 'loading' | 'playing' | 'error';
+  errorMsg: string | null;
+  volume: number;
+  muted: boolean;
+  onToggleStation: (station: RadioStation) => void;
+  onRetryStation: (station: RadioStation) => void;
+  onSetVolume: (v: number) => void;
+  onToggleMute: () => void;
+}
+
+export function QuranRadioPanel({
+  activeStation,
+  status,
+  errorMsg,
+  volume,
+  muted,
+  onToggleStation,
+  onRetryStation,
+  onSetVolume,
+  onToggleMute,
+}: QuranRadioPanelProps) {
   const isOnline = useOnlineStatus();
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [activeStationId, setActiveStationId] = useState<string | null>(null);
-  const [streamIdx, setStreamIdx] = useState(0);
-  const [status, setStatus] = useState<'idle' | 'loading' | 'playing' | 'error'>('idle');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [muted, setMuted] = useState(false);
-  const [volume, setVolume] = useState(0.85);
-
-  const activeStation = RADIO_STATIONS.find((s) => s.id === activeStationId) ?? null;
-
-  useEffect(() => {
-    return () => {
-      if (audioRef.current) {
-        audioRef.current.pause();
-        audioRef.current.src = '';
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (audioRef.current) {
-      audioRef.current.muted = muted;
-      audioRef.current.volume = volume;
-    }
-  }, [muted, volume]);
-
-  useEffect(() => {
-    if (!isOnline && (status === 'playing' || status === 'loading')) {
-      audioRef.current?.pause();
-      setStatus('idle');
-      setErrorMsg('انقطع اتصال الإنترنت. البث الإذاعي المباشر فقط هو الذي يحتاج إلى إنترنت.');
-    }
-  }, [isOnline, status]);
-
-  const startStation = (station: RadioStation, idx = 0) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    if (!isOnline) {
-      setActiveStationId(station.id);
-      setStatus('idle');
-      setErrorMsg('البث الإذاعي المباشر يحتاج إلى إنترنت، بينما باقي أقسام يقين تعمل معك بدون نت.');
-      return;
-    }
-
-    const url = station.streams[idx];
-    if (!url) {
-      setStatus('error');
-      setErrorMsg('تعذّر الاتصال بالبث المباشر الآن. تأكد من اتصال الإنترنت ثم أعد المحاولة.');
-      return;
-    }
-
-    setActiveStationId(station.id);
-    setStreamIdx(idx);
-    setStatus('loading');
-    setErrorMsg(null);
-
-    audio.pause();
-    audio.src = url;
-    audio.load();
-    audio
-      .play()
-      .then(() => {
-        setStatus('playing');
-      })
-      .catch((err) => {
-        if (err?.name === 'AbortError') return;
-        if (idx + 1 < station.streams.length) {
-          startStation(station, idx + 1);
-        } else {
-          setStatus('error');
-          setErrorMsg('تعذّر تشغيل هذا البث في الوقت الحالي، قد يكون السيرفر مزدحماً أو الاتصال مقطوعاً.');
-        }
-      });
-  };
-
-  const handleToggleStation = (station: RadioStation) => {
-    if (activeStationId === station.id && (status === 'playing' || status === 'loading')) {
-      audioRef.current?.pause();
-      setStatus('idle');
-      return;
-    }
-    startStation(station, 0);
-  };
 
   return (
     <div className="space-y-6 animate-fade-in">
-      <audio
-        ref={audioRef}
-        preload="none"
-        onPlaying={() => setStatus('playing')}
-        onWaiting={() => setStatus('loading')}
-        onError={() => {
-          if (activeStation && streamIdx + 1 < activeStation.streams.length) {
-            startStation(activeStation, streamIdx + 1);
-          } else if (activeStationId) {
-            setStatus('error');
-            setErrorMsg('انقطع البث المباشر مؤقتاً. يمكنك الضغط على «إعادة الاتصال».');
-          }
-        }}
-      />
-
       <div className="pb-4 border-b border-[#181A18]/10 dark:border-white/10">
         <h1 className="text-2xl sm:text-3xl font-semibold text-[#181A18] dark:text-[#F2EFE9] inline-flex items-center gap-2.5">
           <Radio className="w-6 h-6 text-[#14533C] dark:text-[#66C7A3]" />
           <span>إذاعات القرآن الكريم المباشرة</span>
         </h1>
         <p className="mt-1.5 text-sm text-[#5E625D] dark:text-[#A5AEA8]">
-          استمع مباشرةً إلى إذاعة القرآن الكريم من القاهرة (مصر) ومن المملكة العربية السعودية على مدار الساعة.
+          يستمر البث في الخلفية حتى أثناء التمرير لأسفل أو العودة للأقسام الأخرى داخل يقين.
         </p>
       </div>
 
@@ -174,29 +104,33 @@ export function QuranRadioPanel() {
           <div className="space-y-0.5">
             <p className="font-semibold">أنت الآن بدون إنترنت</p>
             <p className="text-xs sm:text-sm text-amber-900/85 dark:text-amber-200/90 leading-relaxed">
-              البث الإذاعي المباشر فقط هو الذي يحتاج إلى إنترنت — باقي أقسام يقين (المصحف، التفسير، المواقيت، الأذكار، المسبحة، البطاقات والفيديوهات) تعمل معك بدون نت!
+              البث الإذاعي المباشر فقط هو الذي يحتاج إلى إنترنت — باقي أقسام يقين (المصحف، التفسير، المواقيت، الأذكار، المسبحة، البطاقات والفيديوهات) تعمل معك بدون نت.
             </p>
           </div>
         </div>
       )}
 
-      {/* Live Controller Card */}
+      {/* Live Sticky Controller Card so it follows you while scrolling down to Ruqyah or other stations */}
       {activeStation && (
         <div
-          className={`rounded-2xl bg-gradient-to-l ${activeStation.accentBg} text-white p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-md`}
+          className={`sticky top-[74px] z-20 rounded-2xl bg-gradient-to-l ${activeStation.accentBg} text-white p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-lg border border-white/10 backdrop-blur-md`}
         >
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <div className="inline-flex items-center gap-2 text-xs text-[#E2C27A] font-medium">
-              <span
-                className={`w-2 h-2 rounded-full ${
-                  status === 'playing' ? 'bg-emerald-300 animate-pulse' : 'bg-[#E2C27A]'
-                }`}
-              />
+              {status === 'loading' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E2C27A]" />
+              ) : (
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    status === 'playing' ? 'bg-emerald-300 animate-pulse' : 'bg-[#E2C27A]'
+                  }`}
+                />
+              )}
               <span>
                 {status === 'playing'
                   ? 'يبث الآن مباشرة'
                   : status === 'loading'
-                  ? 'جارٍ الاتصال بالبث...'
+                  ? 'جاري التحميل والاتصال بالبث...'
                   : status === 'error'
                   ? 'تعذّر الاتصال'
                   : 'متوقف مؤقتاً'}
@@ -204,22 +138,28 @@ export function QuranRadioPanel() {
               <span>·</span>
               <span>{activeStation.country}</span>
             </div>
-            <h2 className="text-lg sm:text-xl font-semibold">{activeStation.name}</h2>
+            <h2 className="text-base sm:text-lg font-semibold truncate">{activeStation.name}</h2>
           </div>
 
           <div className="flex items-center gap-3 flex-wrap">
             <button
               type="button"
-              onClick={() => handleToggleStation(activeStation)}
+              onClick={() => onToggleStation(activeStation)}
               className="w-11 h-11 rounded-full bg-white text-[#14533C] flex items-center justify-center hover:bg-[#F8F6F1] transition-colors shrink-0"
-              aria-label={status === 'playing' ? 'إيقاف البث' : 'تشغيل البث'}
+              aria-label={status === 'playing' || status === 'loading' ? 'إيقاف البث' : 'تشغيل البث'}
             >
-              {status === 'playing' ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
+              {status === 'loading' ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : status === 'playing' ? (
+                <Pause className="w-5 h-5" />
+              ) : (
+                <Play className="w-5 h-5" />
+              )}
             </button>
 
             <button
               type="button"
-              onClick={() => startStation(activeStation, 0)}
+              onClick={() => onRetryStation(activeStation)}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-xs font-medium"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${status === 'loading' ? 'animate-spin' : ''}`} />
@@ -229,10 +169,10 @@ export function QuranRadioPanel() {
             <div className="flex items-center gap-2 bg-white/10 rounded-lg px-2.5 py-1.5">
               <button
                 type="button"
-                onClick={() => setMuted((m) => !m)}
+                onClick={onToggleMute}
                 aria-label={muted ? 'إلغاء الكتم' : 'كتم الصوت'}
               >
-                {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                {muted || volume <= 0.01 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
               </button>
               <input
                 type="range"
@@ -240,14 +180,13 @@ export function QuranRadioPanel() {
                 max={1}
                 step={0.05}
                 value={muted ? 0 : volume}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setVolume(v);
-                  if (v > 0) setMuted(false);
-                }}
-                className="w-20 accent-[#E2C27A]"
-                aria-label="مستوى الصوت"
+                onChange={(e) => onSetVolume(Number(e.target.value))}
+                className="w-24 accent-[#E2C27A] cursor-pointer"
+                aria-label="مستوى صوت الراديو"
               />
+              <span className="text-[11px] tabular-nums w-8 text-left">
+                {Math.round((muted ? 0 : volume) * 100)}%
+              </span>
             </div>
           </div>
         </div>
@@ -263,13 +202,14 @@ export function QuranRadioPanel() {
       {/* Stations Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {RADIO_STATIONS.map((station) => {
-          const isSelected = activeStationId === station.id;
+          const isSelected = activeStation?.id === station.id;
           const isPlaying = isSelected && status === 'playing';
+          const isLoading = isSelected && status === 'loading';
           return (
             <button
               key={station.id}
               type="button"
-              onClick={() => handleToggleStation(station)}
+              onClick={() => onToggleStation(station)}
               className={`text-right rounded-2xl p-6 border transition-all flex items-start justify-between gap-4 ${
                 isSelected
                   ? 'bg-[#14533C]/8 dark:bg-[#1E5C46]/30 border-[#14533C] dark:border-[#66C7A3]'
@@ -286,15 +226,27 @@ export function QuranRadioPanel() {
                 <p className="text-xs sm:text-sm text-[#5E625D] dark:text-[#A5AEA8] leading-relaxed">
                   {station.subtitle}
                 </p>
+                {isLoading && (
+                  <p className="text-xs font-medium text-[#14533C] dark:text-[#66C7A3] inline-flex items-center gap-1.5">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>جاري التحميل...</span>
+                  </p>
+                )}
               </div>
               <span
                 className={`w-12 h-12 rounded-full flex items-center justify-center shrink-0 transition-colors ${
-                  isPlaying
+                  isPlaying || isLoading
                     ? 'bg-[#14533C] text-white'
                     : 'bg-[#14533C]/12 text-[#14533C] dark:bg-[#5DC69F]/15 dark:text-[#66C7A3]'
                 }`}
               >
-                {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
+                {isLoading ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : isPlaying ? (
+                  <Pause className="w-5 h-5" />
+                ) : (
+                  <Play className="w-5 h-5" />
+                )}
               </span>
             </button>
           );
@@ -302,7 +254,7 @@ export function QuranRadioPanel() {
       </div>
 
       <p className="text-xs text-[#6B6E68] dark:text-[#9CA5A0]">
-        ملاحظة: البث الإذاعي المباشر هو القسم الوحيد الذي يحتاج إلى اتصال بالإنترنت، بينما تعمل بقية أقسام يقين دون نت. يتم توفير روابط احتياطية تلقائياً لضمان استمرار التشغيل.
+        ملاحظة: يظل الراديو يعمل في الخلفية عند الرجوع أو التنقل بين صفحات يقين، ويظهر شريط التحكم أسفل الشاشة للتحكم في الصوت والإيقاف في أي وقت.
       </p>
     </div>
   );

@@ -246,6 +246,7 @@ export function CardMakerView({
 
   // Audio playback state
   const [audioEnabled, setAudioEnabled] = useState(true);
+  const [volume, setVolume] = useState(0.9);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [audioQueueIdx, setAudioQueueIdx] = useState(0);
   const [audioError, setAudioError] = useState<string | null>(null);
@@ -419,6 +420,8 @@ export function CardMakerView({
     setAudioError(null);
     // Always start playback cleanly from byte/second 0 so highlight matches the very first word
     audio.pause();
+    audio.volume = Math.max(0, Math.min(1, volume));
+    audio.muted = volume <= 0.001;
     audio.src = url;
     try {
       audio.currentTime = 0;
@@ -473,6 +476,14 @@ export function CardMakerView({
       audio.removeEventListener('error', onErr);
     };
   }, [audioQueueIdx, linkedAyahNumbers, linkedSurahNum, activeReciter]);
+
+  // Keep audio element volume synchronized with the real slider
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.volume = Math.max(0, Math.min(1, volume));
+    audio.muted = volume <= 0.001;
+  }, [volume]);
 
   // Restart audio cleanly if user switches reciter while playing
   useEffect(() => {
@@ -1345,6 +1356,37 @@ export function CardMakerView({
               </button>
             </div>
 
+            <div className="flex items-center gap-2.5 rounded-lg bg-white/80 dark:bg-[#12100B] border border-[#C9B382]/35 px-3 py-2">
+              <button
+                type="button"
+                onClick={() => setVolume((v) => (v > 0.01 ? 0 : 0.9))}
+                className="text-[#8C6C2F] dark:text-[#E2C27A]"
+                aria-label={volume <= 0.01 ? 'إلغاء الكتم' : 'كتم الصوت'}
+              >
+                {volume <= 0.01 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={volume}
+                onChange={(e) => {
+                  const v = Number(e.target.value);
+                  setVolume(v);
+                  if (audioRef.current) {
+                    audioRef.current.volume = v;
+                    audioRef.current.muted = v <= 0.001;
+                  }
+                }}
+                className="flex-1 accent-[#14533C] cursor-pointer"
+                aria-label="مستوى صوت الفيديو"
+              />
+              <span className="text-[11px] font-medium tabular-nums text-[#6B6E68] dark:text-[#BDB49F] w-9 text-left">
+                {Math.round(volume * 100)}%
+              </span>
+            </div>
+
             <div className="pt-1">
               <p className="text-[11px] font-medium text-[#6B6E68] dark:text-[#BDB49F] mb-1.5">
                 حركة الآية مع صوت القارئ
@@ -1483,7 +1525,6 @@ export function CardMakerView({
                   key={v.id}
                   type="button"
                   onClick={() => {
-                    stopPreviewAudio();
                     setText(v.text);
                     setSource(v.source);
                     setLinkedSurahNum(v.surahNumber);
@@ -1494,6 +1535,12 @@ export function CardMakerView({
                     audioQueueIdxRef.current = 0;
                     setAudioQueueIdx(0);
                     setAudioError(null);
+                    setAudioEnabled(true);
+                    setIsAnimating(true);
+                    playQueueAyah(0, false, {
+                      surahNumber: v.surahNumber,
+                      ayahNumbers: v.ayahNumbers,
+                    });
                   }}
                   className={`text-xs px-2.5 py-1.5 rounded-lg transition-colors ${
                     linkedSurahNum === v.surahNumber &&
@@ -1538,7 +1585,7 @@ export function CardMakerView({
               </div>
             </div>
 
-            <div className="max-h-[250px] overflow-y-auto pl-1 grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <div className="max-h-[340px] overflow-y-auto pl-1 grid grid-cols-2 sm:grid-cols-3 gap-3 pb-1">
               {visibleVideoScenes.map((scene: VideoSceneEntry) => {
                 const bgMeta = getCardArtById(scene.bgId);
                 const isSelected = bgId === scene.bgId && videoEffect === scene.effect && isAnimating;
@@ -1547,7 +1594,6 @@ export function CardMakerView({
                     key={scene.id}
                     type="button"
                     onClick={() => {
-                      stopPreviewAudio();
                       setBgId(scene.bgId);
                       setColorTheme(bgMeta.isLight ? 'emerald-ink' : 'classic-gold');
                       setVideoEffect(scene.effect);
@@ -1557,62 +1603,50 @@ export function CardMakerView({
                       audioQueueIdxRef.current = 0;
                       setAudioQueueIdx(0);
 
-                      if (scene.customText) {
-                        setText(scene.customText);
-                        setSource(scene.customSource ?? '');
-                        setLinkedSurahNum(null);
-                        setLinkedAyahNumbers([]);
-                        setShowReciterName(false);
-                        setShowSoundwave(false);
-                        setAudioEnabled(false);
-                        setIsAnimating(true);
-                      } else {
-                        const verse = FEATURED_VERSES[scene.verseIndex ?? 0] ?? FEATURED_VERSES[0];
-                        setText(verse.text);
-                        setSource(verse.source);
-                        setLinkedSurahNum(verse.surahNumber);
-                        setLinkedAyahNumbers(verse.ayahNumbers);
-                        setPickerSurahNum(verse.surahNumber);
-                        setPickerAyahFrom(verse.ayahNumbers[0]);
-                        setPickerAyahTo(verse.ayahNumbers[verse.ayahNumbers.length - 1]);
-                        setShowReciterName(true);
-                        setShowSoundwave(true);
-                        setAudioEnabled(true);
-                        setIsAnimating(true);
-                        playQueueAyah(0, false, {
-                          surahNumber: verse.surahNumber,
-                          ayahNumbers: verse.ayahNumbers,
-                        });
-                      }
+                      // Always link and play reciter audio automatically on ANY category/theme (including Ramadan & Eid)
+                      const verse = FEATURED_VERSES[scene.verseIndex ?? 0] ?? FEATURED_VERSES[0];
+                      setText(scene.customText ?? verse.text);
+                      setSource(scene.customSource ?? verse.source);
+                      setLinkedSurahNum(verse.surahNumber);
+                      setLinkedAyahNumbers(verse.ayahNumbers);
+                      setPickerSurahNum(verse.surahNumber);
+                      setPickerAyahFrom(verse.ayahNumbers[0]);
+                      setPickerAyahTo(verse.ayahNumbers[verse.ayahNumbers.length - 1]);
+                      setShowReciterName(true);
+                      setShowSoundwave(true);
+                      setAudioEnabled(true);
+                      setIsAnimating(true);
+                      playQueueAyah(0, false, {
+                        surahNumber: verse.surahNumber,
+                        ayahNumbers: verse.ayahNumbers,
+                      });
 
-                      setStatusMessage(`جارٍ معاينة فيديو «${scene.label}» — يمكنك تحميله كفيديو بالأسفل.`);
+                      setStatusMessage(`جارٍ تشغيل فيديو «${scene.label}» بالصوت — يمكنك تعديل النص أو التحميل بالأسفل.`);
                       setTimeout(() => setStatusMessage(null), 3200);
                     }}
-                    className={`group relative h-[68px] rounded-xl overflow-hidden border text-right transition-all ${
+                    className={`group flex flex-col rounded-xl overflow-hidden border text-right transition-all bg-[#F8F6F1] dark:bg-[#0D1412] ${
                       isSelected
                         ? 'ring-2 ring-[#14533C] dark:ring-[#66C7A3] border-transparent shadow-md'
                         : 'border-[#181A18]/12 dark:border-white/15 hover:border-[#14533C]/50'
                     }`}
                   >
-                    <CardArtThumbnail
-                      item={bgMeta}
-                      className="transition-transform duration-500 group-hover:scale-110"
-                    />
-                    <div
-                      className={`absolute inset-0 ${
-                        bgMeta.isLight
-                          ? 'bg-gradient-to-t from-black/55 via-black/15 to-transparent'
-                          : 'bg-gradient-to-t from-black/80 via-black/35 to-black/15'
-                      }`}
-                    />
-                    <div className="relative z-10 h-full p-2 flex flex-col justify-between">
-                      <span className="self-start inline-flex items-center justify-center w-5 h-5 rounded-full bg-white/25 backdrop-blur-sm text-white">
-                        <Play className="w-2.5 h-2.5 fill-current" />
+                    <div className="relative w-full aspect-[16/10] overflow-hidden">
+                      <CardArtThumbnail
+                        item={bgMeta}
+                        className="transition-transform duration-500 group-hover:scale-105"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-transparent to-transparent" />
+                      <span className="absolute top-2 left-2 inline-flex items-center justify-center w-6 h-6 rounded-full bg-black/50 backdrop-blur-sm text-white">
+                        <Play className="w-3 h-3 fill-current" />
                       </span>
-                      <div>
-                        <p className="text-[11px] font-semibold text-white leading-tight truncate">{scene.label}</p>
-                        <p className="text-[9px] text-white/85 leading-tight truncate">{scene.subtitle}</p>
-                      </div>
+                    </div>
+                    <div className="p-2 space-y-0.5 w-full">
+                      <p className="text-[11px] font-semibold text-[#181A18] dark:text-[#F2EFE9] leading-snug line-clamp-1">
+                        {scene.label}
+                      </p>
+                      <p className="text-[10px] text-[#6B6E68] dark:text-[#9CA5A0] leading-snug line-clamp-1">
+                        {scene.subtitle}
+                      </p>
                     </div>
                   </button>
                 );
@@ -1745,7 +1779,7 @@ export function CardMakerView({
               ))}
             </div>
 
-            <div className="max-h-[290px] overflow-y-auto pl-1 grid grid-cols-4 sm:grid-cols-5 gap-1.5">
+            <div className="max-h-[340px] overflow-y-auto pl-1 grid grid-cols-2 min-[430px]:grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2.5 pb-1">
               {visibleBgItems.map((bg) => {
                 const isActive = bgId === bg.id;
                 return (
@@ -1753,31 +1787,27 @@ export function CardMakerView({
                     key={bg.id}
                     type="button"
                     onClick={() => handleSelectBgPreset(bg.id)}
-                    className={`group relative aspect-square rounded-xl overflow-hidden border transition-all ${
+                    className={`group flex flex-col rounded-xl overflow-hidden border transition-all bg-[#F8F6F1] dark:bg-[#0D1412] ${
                       isActive
-                        ? 'ring-2 ring-[#14533C] dark:ring-[#66C7A3] border-transparent shadow-sm scale-[1.02]'
+                        ? 'ring-2 ring-[#14533C] dark:ring-[#66C7A3] border-transparent shadow-sm'
                         : 'border-[#181A18]/15 dark:border-white/15 hover:border-[#14533C]/60'
                     }`}
                     title={bg.label}
                   >
-                    <CardArtThumbnail
-                      item={bg}
-                      className="transition-transform duration-300 group-hover:scale-110"
-                    />
-                    <div
-                      className={`absolute inset-x-0 bottom-0 px-1 py-1 text-[8.5px] font-medium leading-tight truncate text-center ${
-                        bg.isLight
-                          ? 'bg-[#FCF8EE]/90 text-[#1D1A12]'
-                          : 'bg-black/60 text-white backdrop-blur-[2px]'
-                      }`}
-                    >
+                    <div className="relative w-full aspect-[4/3] overflow-hidden">
+                      <CardArtThumbnail
+                        item={bg}
+                        className="transition-transform duration-300 group-hover:scale-105"
+                      />
+                      {isActive && (
+                        <span className="absolute top-1.5 left-1.5 w-5 h-5 rounded-full bg-[#14533C] text-white flex items-center justify-center shadow">
+                          <Check className="w-3 h-3" />
+                        </span>
+                      )}
+                    </div>
+                    <div className="px-1.5 py-1.5 text-[10px] font-medium leading-tight text-center text-[#181A18] dark:text-[#EAE7E1] line-clamp-1 w-full">
                       {bg.label}
                     </div>
-                    {isActive && (
-                      <span className="absolute top-1 left-1 w-4 h-4 rounded-full bg-[#14533C] text-white flex items-center justify-center shadow">
-                        <Check className="w-2.5 h-2.5" />
-                      </span>
-                    )}
                   </button>
                 );
               })}

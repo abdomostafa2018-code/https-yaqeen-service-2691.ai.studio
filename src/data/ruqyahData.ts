@@ -7,6 +7,9 @@ export interface RuqyahItem {
   summary: string;
   text: string;
   surahNumber?: number;
+  ayahFrom?: number;
+  ayahTo?: number;
+  ayahRangeLabel?: string;
 }
 
 export const RUQYAH_GUIDELINES: string[] = [
@@ -26,6 +29,9 @@ export const RUQYAH_ITEMS: RuqyahItem[] = [
     summary: 'من أعظم ما يُرقى به المريض، وقد أقرّ النبي ﷺ الصحابي حين رقى بها.',
     text: 'تُقرأ سورة الفاتحة كاملةً سبع مرات بخشوع وتدبر على موضع الألم أو للمريض.',
     surahNumber: 1,
+    ayahFrom: 1,
+    ayahTo: 7,
+    ayahRangeLabel: 'الآيات ١–٧',
   },
   {
     id: 'rq-kursi',
@@ -34,8 +40,11 @@ export const RUQYAH_ITEMS: RuqyahItem[] = [
     source: 'سورة البقرة · ٢٥٥ (رواه البخاري)',
     repeat: 3,
     summary: 'حرزٌ وحفظٌ بإذن الله من الشيطان والشرور عند تلاوتها صباحاً ومساءً وعند النوم.',
-    text: 'تُقرأ آية الكرسي كاملةً من سورة البقرة (الآية ٢٥٥) مع حضور القلب والتوكل.',
+    text: 'اضغط «عرض الآية المقصودة» لفتح الآية ٢٥٥ وحدها مباشرة دون السورة كاملة.',
     surahNumber: 2,
+    ayahFrom: 255,
+    ayahTo: 255,
+    ayahRangeLabel: 'الآية ٢٥٥',
   },
   {
     id: 'rq-baqarah-end',
@@ -44,8 +53,11 @@ export const RUQYAH_ITEMS: RuqyahItem[] = [
     source: 'سورة البقرة · ٢٨٥–٢٨٦ (متفق عليه)',
     repeat: 1,
     summary: 'من قرأهما في ليلةٍ كفتاه بإذن الله تعالى من كل شر وأذى.',
-    text: 'تُقرأ الآيتان الأخيرتان من سورة البقرة (آمن الرسول… إلى نهاية السورة).',
+    text: 'اضغط «عرض الآيات المقصودة» لفتح الآيتين ٢٨٥–٢٨٦ وحدهما مباشرة.',
     surahNumber: 2,
+    ayahFrom: 285,
+    ayahTo: 286,
+    ayahRangeLabel: 'الآيتان ٢٨٥–٢٨٦',
   },
   {
     id: 'rq-ikhlas',
@@ -56,6 +68,9 @@ export const RUQYAH_ITEMS: RuqyahItem[] = [
     summary: 'كان النبي ﷺ يجمع كفيه وينفث فيهما ويقرأ المعوذات الثلاث قبل النوم وعند الرقية.',
     text: 'تُقرأ سورة الإخلاص ثلاث مرات مع المسح على الجسد.',
     surahNumber: 112,
+    ayahFrom: 1,
+    ayahTo: 4,
+    ayahRangeLabel: 'الآيات ١–٤',
   },
   {
     id: 'rq-falaq',
@@ -66,6 +81,9 @@ export const RUQYAH_ITEMS: RuqyahItem[] = [
     summary: 'استعاذة جامعة من شر الحسد والعين وما خلق الله.',
     text: 'تُقرأ سورة الفلق ثلاث مرات بتدبر واستعاذة بالله.',
     surahNumber: 113,
+    ayahFrom: 1,
+    ayahTo: 5,
+    ayahRangeLabel: 'الآيات ١–٥',
   },
   {
     id: 'rq-nas',
@@ -76,6 +94,9 @@ export const RUQYAH_ITEMS: RuqyahItem[] = [
     summary: 'استعاذة بالله رب الناس من الوسواس الخناس وما يوقع في الصدور.',
     text: 'تُقرأ سورة الناس ثلاث مرات بخشوع.',
     surahNumber: 114,
+    ayahFrom: 1,
+    ayahTo: 6,
+    ayahRangeLabel: 'الآيات ١–٦',
   },
   {
     id: 'rq-p1',

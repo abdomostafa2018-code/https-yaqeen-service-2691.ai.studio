@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { RotateCcw, Volume2, VolumeX, Check, Plus, Trash2, Smartphone } from 'lucide-react';
 import { toArabicIndic } from '../data/quranData';
-import { playGentleChime } from '../utils/sound';
+import { playTasbihClick, unlockAudioEngine } from '../utils/sound';
 
 interface DhikrPreset {
   id: string;
@@ -73,8 +73,9 @@ export function ElectronicTasbihPanel() {
   const [selectedId, setSelectedId] = useState<string>(DHIKR_PRESETS[0].id);
   const [count, setCount] = useState(0);
   const [target, setTarget] = useState<number>(33); // 0 = open/infinite
-  const [soundOn, setSoundOn] = useState(false);
+  const [soundOn, setSoundOn] = useState(true);
   const [vibrateOn, setVibrateOn] = useState(true);
+  const [tapPulse, setTapPulse] = useState(false);
   const [justCompleted, setJustCompleted] = useState(false);
   const [store, setStore] = useState<TasbihStore>(() => loadStore());
 
@@ -98,14 +99,25 @@ export function ElectronicTasbihPanel() {
   }, [customPresets]);
 
   const handleTap = useCallback(() => {
+    unlockAudioEngine();
+    setTapPulse(true);
+    window.setTimeout(() => setTapPulse(false), 120);
+
     setCount((prevCount) => {
       const next = prevCount + 1;
-      if (vibrateOn && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        navigator.vibrate(target > 0 && next === target ? [40, 40, 60] : 18);
+      const reachedTarget = target > 0 && next === target;
+      if (soundOn) {
+        playTasbihClick(reachedTarget);
       }
-      if (target > 0 && next === target) {
+      if (vibrateOn && typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        try {
+          navigator.vibrate(reachedTarget ? [45, 50, 75] : 25);
+        } catch {
+          // ignore on devices blocking vibration
+        }
+      }
+      if (reachedTarget) {
         setJustCompleted(true);
-        if (soundOn) playGentleChime();
         window.setTimeout(() => setJustCompleted(false), 1800);
       }
       return next;
@@ -264,7 +276,9 @@ export function ElectronicTasbihPanel() {
         <button
           type="button"
           onClick={handleTap}
-          className="relative w-60 h-60 rounded-full flex items-center justify-center focus:outline-none focus:ring-4 focus:ring-[#14533C]/25 active:scale-[0.97] transition-transform select-none cursor-pointer bg-[#F8F6F1] dark:bg-[#0D1412] shadow-inner"
+          className={`relative w-60 h-60 rounded-full flex items-center justify-center focus:outline-none focus:ring-4 focus:ring-[#14533C]/25 transition-transform select-none cursor-pointer bg-[#F8F6F1] dark:bg-[#0D1412] shadow-inner ${
+            tapPulse ? 'scale-[0.95] ring-4 ring-[#14533C]/30' : 'active:scale-[0.96]'
+          }`}
           aria-label="اضغط للتسبيح"
         >
           <svg className="absolute inset-0 w-full h-full -rotate-90" viewBox="0 0 240 240" aria-hidden="true">
@@ -338,7 +352,7 @@ export function ElectronicTasbihPanel() {
             }`}
           >
             {soundOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-            <span>{soundOn ? 'تنبيه الإتمام' : 'بصمت'}</span>
+            <span>{soundOn ? 'صوت النقر مفعّل' : 'بصمت'}</span>
           </button>
 
           <button

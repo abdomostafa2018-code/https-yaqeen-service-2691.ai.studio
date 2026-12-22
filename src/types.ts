@@ -12,7 +12,17 @@ export type AppRoute =
   | 'radio'
   | 'tasbih'
   | 'ramadan-quiz'
-  | 'khatmah';
+  | 'khatmah'
+  | 'learn'
+  | 'nawawi'
+  | 'tools'
+  | 'quran-quiz'
+  | 'deceased'
+  | 'widget'
+  | 'sitemap'
+  | 'privacy'
+  | 'terms'
+  | 'settings';
 
 export type HabitsSubTab = 'prayers' | 'habits' | 'friday' | 'journal' | 'zakat';
 export type CalendarSubTab = 'calendar' | 'occasions' | 'imams' | 'ten-promised';
@@ -35,6 +45,15 @@ export interface CardMakerPreset {
   source: string;
   surahNumber?: number;
   ayahNumbers?: number[];
+}
+
+export interface RadioStation {
+  id: string;
+  country: string;
+  name: string;
+  subtitle: string;
+  streams: string[];
+  accentBg: string;
 }
 
 export type CalculationMethodId =
@@ -135,6 +154,8 @@ export interface NotificationSettings {
   salawatEndHour: number; // e.g., 23
   istighfarEnabled: boolean;
   istighfarIntervalMinutes: number; // 30, 60, 120
+  nafahatEnabled: boolean;
+  nafahatIntervalHours: number; // default 5 hours
   morningAdhkarEnabled: boolean;
   morningAdhkarTime: string; // '07:00'
   eveningAdhkarEnabled: boolean;

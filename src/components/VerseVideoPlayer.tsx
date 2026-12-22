@@ -36,7 +36,13 @@ export const SCENE_IMAGES: Record<
   | 'eidFitrFloral'
   | 'eidAdhaCourtyard'
   | 'seaMoonlight'
-  | 'oliveCourtyard',
+  | 'oliveCourtyard'
+  | 'mountainDawn'
+  | 'seaSunset'
+  | 'mosqueGrand'
+  | 'gardenGreen'
+  | 'ramadanStreet'
+  | 'eidStreet',
   string
 > = {
   dawn: '/src/assets/images/verse_video_dawn_1797793091189.jpg',
@@ -53,6 +59,12 @@ export const SCENE_IMAGES: Record<
   eidAdhaCourtyard: '/src/assets/images/card_eid_adha_kaaba_night_1797841936850.jpg',
   seaMoonlight: '/src/assets/images/card_quran_sea_moonlight_1797841937766.jpg',
   oliveCourtyard: '/src/assets/images/card_quran_olive_courtyard_1797841953455.jpg',
+  mountainDawn: '/src/assets/images/bg_mountain_dawn_1797926591660.jpg',
+  seaSunset: '/src/assets/images/bg_sea_sunset_1797926592274.jpg',
+  mosqueGrand: '/src/assets/images/bg_mosque_grand_1797926591526.jpg',
+  gardenGreen: '/src/assets/images/bg_garden_green_1797926593180.jpg',
+  ramadanStreet: '/src/assets/images/bg_ramadan_street_1797926593673.jpg',
+  eidStreet: '/src/assets/images/bg_eid_street_1797926595751.jpg',
 };
 
 const SLIDE_DURATION_MS = 9500;
@@ -84,6 +96,7 @@ export function VerseVideoPlayer({
   const [verseIdx, setVerseIdx] = useState(0);
   const [isPlaying, setIsPlaying] = useState(true);
   const [audioEnabled, setAudioEnabled] = useState(false);
+  const [volume, setVolume] = useState(0.9);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -156,7 +169,12 @@ export function VerseVideoPlayer({
     usedFallbackRef.current = useFallback;
     setAudioError(null);
 
-    audio.src = url;
+    audio.volume = volume;
+    audio.muted = volume <= 0.001;
+    if (audio.src !== url) {
+      audio.src = url;
+    }
+    audio.currentTime = 0;
     audio
       .play()
       .then(() => {
@@ -171,6 +189,14 @@ export function VerseVideoPlayer({
         setAudioError('اضغط زر الصوت مرة أخرى لتشغيل تلاوة المقرئ (يتطلب إنترنت).');
       });
   };
+
+  // Sync volume slider directly with the HTMLAudioElement
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.volume = Math.max(0, Math.min(1, volume));
+    audio.muted = volume <= 0.001;
+  }, [volume]);
 
   // Keep audio in sync whenever verse, reciter, audioEnabled, or isPlaying changes
   useEffect(() => {
@@ -531,25 +557,38 @@ export function VerseVideoPlayer({
   const currentVerse = FEATURED_VERSES[verseIdx];
 
   const handleNext = () => {
+    const nextIdx = (verseIdx + 1) % FEATURED_VERSES.length;
     elapsedRef.current = 0;
     ayahSubIdxRef.current = 0;
     setProgress(0);
-    setVerseIdx((prev) => (prev + 1) % FEATURED_VERSES.length);
+    setVerseIdx(nextIdx);
+    if (audioEnabledRef.current && isPlayingRef.current) {
+      playCurrentVerseAudio(nextIdx, 0, activeReciter, false);
+    }
   };
 
   const handlePrev = () => {
+    const prevIdx = (verseIdx - 1 + FEATURED_VERSES.length) % FEATURED_VERSES.length;
     elapsedRef.current = 0;
     ayahSubIdxRef.current = 0;
     setProgress(0);
-    setVerseIdx((prev) => (prev - 1 + FEATURED_VERSES.length) % FEATURED_VERSES.length);
+    setVerseIdx(prevIdx);
+    if (audioEnabledRef.current && isPlayingRef.current) {
+      playCurrentVerseAudio(prevIdx, 0, activeReciter, false);
+    }
   };
 
   const handleToggleAudio = () => {
     const next = !audioEnabled;
+    audioEnabledRef.current = next;
     setAudioEnabled(next);
     if (next) {
+      isPlayingRef.current = true;
       setIsPlaying(true);
       setAudioError(null);
+      if (volume <= 0.01) setVolume(0.85);
+      // Invoke play directly inside the user click gesture so browsers play immediately on the first tap
+      playCurrentVerseAudio(verseIdx, ayahSubIdxRef.current, activeReciter, false);
     } else {
       audioRef.current?.pause();
     }
@@ -662,6 +701,34 @@ export function VerseVideoPlayer({
                 ))}
               </select>
             </div>
+
+              <div className="flex items-center gap-2 bg-white/10 rounded-lg px-2.5 py-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setVolume((v) => (v > 0.01 ? 0 : 0.85))}
+                  aria-label={volume <= 0.01 ? 'إلغاء الكتم' : 'كتم الصوت'}
+                  className="text-[#E5C87E]"
+                >
+                  {volume <= 0.01 ? <VolumeX className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={volume}
+                  onChange={(e) => {
+                    const v = Number(e.target.value);
+                    setVolume(v);
+                    if (audioRef.current) {
+                      audioRef.current.volume = v;
+                      audioRef.current.muted = v <= 0.001;
+                    }
+                  }}
+                  className="w-16 sm:w-20 accent-[#D4B46E] cursor-pointer"
+                  aria-label="مستوى صوت الفيديو"
+                />
+              </div>
 
             {onOpenCardMaker && (
               <button

@@ -1,60 +1,65 @@
-export const APP_VERSION = '2.4.0';
+export const APP_VERSION = '3.0.0';
 export const SEEN_VERSION_LS_KEY = 'yaqeen_seen_version';
-export const SEEN_SETTINGS_BADGE_LS_KEY = 'yaqeen_seen_settings_v24';
+export const SEEN_SETTINGS_BADGE_LS_KEY = 'yaqeen_seen_settings_v30';
 
 export interface ChangelogItem {
   id: string;
   title: string;
   description: string;
   badge: string;
-  action?: 'settings' | 'mushaf' | 'cards' | 'radio';
+  action?: 'settings' | 'mushaf' | 'cards' | 'radio' | 'nawawi' | 'tools' | 'learn' | 'quran-quiz' | 'deceased' | 'widget';
 }
 
 export const LATEST_RELEASE_HIGHLIGHTS: ChangelogItem[] = [
   {
-    id: 'settings-adhan-salawat',
-    title: 'إعدادات الأذان و«صلِّ على محمد ﷺ»',
+    id: 'video-audio-instant',
+    title: 'تشغيل صوت الفيديو والخلفيات الجديدة تلقائياً',
     description:
-      'تحكم كامل في صوت الأذان واختيار المؤذن، دعاء ما بعد الأذان تلقائياً، وتذكير متكرر للصلاة على النبي ﷺ مع تحديد ساعات الهدوء، وتذكير قيام الليل وحجم الخط.',
-    badge: 'جديد',
-    action: 'settings',
-  },
-  {
-    id: 'full-offline-tafsir',
-    title: 'المصحف والتفسير كاملاً بدون إنترنت',
-    description:
-      'تم حفظ المصحف كاملاً (١١٤ سورة) مع التفسير الميسّر كاملاً للعمل دون نت، بالإضافة لحفظ التلاوات وصوتيات الأذان التي تستمع إليها تلقائياً.',
-    badge: 'جديد',
-    action: 'mushaf',
-  },
-  {
-    id: 'offline-everywhere',
-    title: 'كل الأقسام تعمل بدون نت ما عدا الراديو',
-    description:
-      'الأذكار، المسبحة، المواقيت، البطاقات والفيديوهات، وأسئلة «اسأل يقين» الشائعة تعمل بدون إنترنت، بينما البث الإذاعي المباشر فقط يحتاج إنترنت.',
-    badge: 'جديد',
-    action: 'radio',
-  },
-  {
-    id: 'cards-videos-300',
-    title: 'مكتبة ٣٠٠+ خلفية و١٠٠+ فيديو إسلامي',
-    description:
-      'خلفيات متنوعة للقرآن ورمضان وعيد الفطر وعيد الأضحى مع مؤثرات فيديو جاهزة للمشاركة بدون إنترنت.',
-    badge: 'محدّث',
+      'تم تفعيل الصوت مباشرة عند اختيار أي قالب فيديو (رمضان، العيد، الطبيعة)، وإضافة خلفيات الجبال والبحار والمساجد والحدائق وزينة رمضان وصلاة العيد.',
+    badge: 'NEW',
     action: 'cards',
   },
   {
-    id: 'tasbih-custom',
-    title: 'المسبحة الإلكترونية: ذكر خاص والمسافة',
+    id: 'adhan-offline-notifications',
+    title: 'الأذان بدون نت ونفحات قرآنية كل ٥ ساعات',
     description:
-      'أضف أذكارك الخاصة واحفظها على جهازك، مع تشغيل زر المسافة للتسبيح والتحكم في الاهتزاز.',
-    badge: 'محدّث',
+      'المؤذنون يعملون الآن عبر تنبيه صوتي روحاني فوري بدون إنترنت مع إشعارات المتصفح المحسّنة، وإصلاح تذكيرات الصلاة على النبي والاستغفار والتسبيح.',
+    badge: 'NEW',
+    action: 'settings',
   },
   {
-    id: 'stories-30',
-    title: '٣٠ قصة دينية كاملة + قسم الصحابيات',
+    id: 'nawawi-learn-tools',
+    title: 'الأربعين النووية + قسم تعلّم + الأدوات + اختبار القرآن',
     description:
-      'أضفنا ١٦ قصة جديدة في الأنبياء والقرآن والسيرة والصحابة والصحابيات، مع المفضلة والمشاركة وتكبير الخط وشريط التقدم.',
-    badge: 'جديد',
+      'أُضيفت أقسام كاملة جديدة: الأربعين النووية مع الشرح وترجمة الراوي والصوت والفيديو، خطط ومواضيع القرآن، ٨ أدوات قرآنية، واختبار معلومات القرآن (٥–٥٠ سؤالاً).',
+    badge: 'NEW',
+    action: 'tools',
+  },
+  {
+    id: 'deceased-sadaqah',
+    title: 'الدعاء والصدقة الجارية للمتوفي مع صورة ومشاركة',
+    description:
+      'صمّم بطاقة صدقة جارية للمتوفي بأدعية وآيات قرآنية مع إمكانية إضافة صورة المتوفي ومشاركتها بسهولة.',
+    badge: 'NEW',
+    action: 'deceased',
+  },
+  {
+    id: 'widget-and-radio',
+    title: 'ويدجت الآيات والأذكار + راديو يعمل في الخلفية',
+    description:
+      'الراديو يستمر الآن بالعمل عند التصفح والرجوع مع ظهور عبارة «جاري التحميل...» ومستوى صوت فعّال، بالإضافة لصفحة ويدجت جاهزة للشاشة الرئيسية.',
+    badge: 'NEW',
+    action: 'widget',
   },
 ];
+
+export const NEW_NAV_BADGES = new Set<string>([
+  'learn',
+  'nawawi',
+  'tools',
+  'quran-quiz',
+  'deceased',
+  'widget',
+  'cards',
+  'ramadan-quiz',
+]);
