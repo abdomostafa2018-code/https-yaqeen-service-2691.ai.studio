@@ -3,24 +3,8 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
-// Register Service Worker with instant automatic updates so users always get the latest version on the same link
+// Register Service Worker quietly without triggering reload loops on startup
 try {
-  const hadController = Boolean(navigator.serviceWorker?.controller);
-  let refreshing = false;
-
-  if (navigator.serviceWorker) {
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!hadController || refreshing) return;
-      refreshing = true;
-      try {
-        sessionStorage.setItem('yaqeen_just_updated', '1');
-      } catch {
-        // ignore
-      }
-      window.location.reload();
-    });
-  }
-
   registerSW({
     immediate: true,
     onOfflineReady() {
@@ -37,12 +21,8 @@ try {
           registration.update().catch(() => undefined);
         }
       };
-      // Check immediately on boot, periodically, on tab refocus, and when reconnecting
-      checkUpdate();
-      window.setInterval(checkUpdate, 60_000);
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') checkUpdate();
-      });
+      // Check gently every 30 minutes or when reconnecting / manually requested
+      window.setInterval(checkUpdate, 30 * 60_000);
       window.addEventListener('online', checkUpdate);
       window.addEventListener('yaqeen-check-update', checkUpdate);
     },

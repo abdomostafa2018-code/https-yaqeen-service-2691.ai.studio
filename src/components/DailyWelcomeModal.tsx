@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { X, BookOpen, Copy, Check } from 'lucide-react';
+import { X, BookOpen, Download, Check, Loader2 } from 'lucide-react';
 import { getDateKey } from '../utils/hijriCalendar';
 
 interface DailyWelcomeEntry {
@@ -98,8 +98,30 @@ interface DailyWelcomeModalProps {
   onOpenMushaf: () => void;
 }
 
+function wrapRtlLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string[] {
+  const words = text.split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let line = '';
+  for (const w of words) {
+    const candidate = line ? `${line} ${w}` : w;
+    if (ctx.measureText(candidate).width > maxWidth && line) {
+      lines.push(line);
+      line = w;
+    } else {
+      line = candidate;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
 export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyWelcomeModalProps) {
-  const [copied, setCopied] = useState(false);
+  const [savedImg, setSavedImg] = useState(false);
+  const [savingImg, setSavingImg] = useState(false);
 
   const entry = useMemo(() => {
     return DAILY_WELCOME_ENTRIES[daySeedIndex(now)];
@@ -107,11 +129,141 @@ export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyW
 
   if (!isOpen) return null;
 
-  const handleCopy = () => {
-    const text = `آية اليوم:\n﴿ ${entry.verse} ﴾ (${entry.verseSource})\n\nدعاء اليوم:\n«${entry.dua}» (${entry.duaSource})\n\n— تطبيق يقين`;
-    navigator.clipboard?.writeText(text).catch(() => undefined);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+  const handleSaveImage = async () => {
+    setSavingImg(true);
+    try {
+      const W = 1080;
+      const H = 1350;
+      const canvas = document.createElement('canvas');
+      canvas.width = W;
+      canvas.height = H;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      // Emerald layered backdrop
+      const grad = ctx.createLinearGradient(0, 0, W, H);
+      grad.addColorStop(0, '#0B2A1F');
+      grad.addColorStop(0.55, '#14533C');
+      grad.addColorStop(1, '#0A2118');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+
+      // Gold double border
+      ctx.strokeStyle = 'rgba(226, 194, 122, 0.55)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(42, 42, W - 84, H - 84);
+      ctx.strokeStyle = 'rgba(226, 194, 122, 0.25)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(58, 58, W - 116, H - 116);
+
+      // Load Yaqeen logo
+      const logoImg = await new Promise<HTMLImageElement | null>((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = '/src/assets/images/yaqeen_logo_mark_1797841386479.jpg';
+      });
+
+      if (logoImg) {
+        const size = 130;
+        const x = (W - size) / 2;
+        const y = 96;
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(x, y, size, size, 28);
+        ctx.clip();
+        ctx.drawImage(logoImg, x, y, size, size);
+        ctx.restore();
+        ctx.strokeStyle = 'rgba(226, 194, 122, 0.85)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.roundRect(x, y, size, size, 28);
+        ctx.stroke();
+      }
+
+      ctx.direction = 'rtl';
+      ctx.textAlign = 'center';
+
+      // Brand header
+      ctx.fillStyle = '#E2C27A';
+      ctx.font = 'bold 42px "IBM Plex Sans Arabic", "Tajawal", sans-serif';
+      ctx.fillText('آية ودعاء اليوم · يقين', W / 2, 290);
+
+      // Divider
+      ctx.fillStyle = 'rgba(226, 194, 122, 0.55)';
+      ctx.fillRect(W / 2 - 90, 318, 180, 3);
+
+      // Verse card box
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.beginPath();
+      ctx.roundRect(88, 360, W - 176, 360, 28);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(226, 194, 122, 0.35)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#E2C27A';
+      ctx.font = '600 26px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText('آية اليوم', W / 2, 420);
+
+      ctx.fillStyle = '#FBF8EE';
+      ctx.font = '54px "Amiri Quran", "Amiri", serif';
+      const verseLines = wrapRtlLines(ctx, `﴿ ${entry.verse} ﴾`, W - 240);
+      let vy = verseLines.length <= 2 ? 520 : 490;
+      for (const vl of verseLines.slice(0, 3)) {
+        ctx.fillText(vl, W / 2, vy);
+        vy += 76;
+      }
+
+      ctx.fillStyle = '#C9E6DA';
+      ctx.font = '500 24px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(entry.verseSource, W / 2, 682);
+
+      // Dua card box
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.beginPath();
+      ctx.roundRect(88, 760, W - 176, 420, 28);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(157, 228, 199, 0.28)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#9DE4C7';
+      ctx.font = '600 26px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText('دعاء اليوم', W / 2, 822);
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '38px "IBM Plex Sans Arabic", "Amiri", sans-serif';
+      const duaLines = wrapRtlLines(ctx, `« ${entry.dua} »`, W - 250);
+      let dy = 900;
+      for (const dl of duaLines.slice(0, 4)) {
+        ctx.fillText(dl, W / 2, dy);
+        dy += 62;
+      }
+
+      ctx.fillStyle = '#E2C27A';
+      ctx.font = '500 22px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(entry.duaSource, W / 2, 1138);
+
+      // Footer
+      ctx.fillStyle = 'rgba(251, 246, 234, 0.72)';
+      ctx.font = '500 24px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText('تطبيق يقين · صدقة جارية ورفيق العبادة اليومي', W / 2, 1255);
+
+      const url = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `yaqeen-daily-${getDateKey(now)}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+
+      setSavedImg(true);
+      setTimeout(() => setSavedImg(false), 2200);
+    } finally {
+      setSavingImg(false);
+    }
   };
 
   return (
@@ -180,11 +332,18 @@ export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyW
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
             <button
               type="button"
-              onClick={handleCopy}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#181A18]/12 dark:border-white/12 text-xs font-medium hover:bg-[#EFECE5] dark:hover:bg-white/10"
+              onClick={() => void handleSaveImage()}
+              disabled={savingImg}
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#D4B46E] text-[#0D211B] text-xs font-bold hover:bg-[#e5c989] disabled:opacity-60"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-[#14533C]" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copied ? 'تم النسخ' : 'نسخ الرسالة'}</span>
+              {savingImg ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : savedImg ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              <span>{savedImg ? 'تم حفظ الصورة' : 'حفظ كصورة بشعار يقين'}</span>
             </button>
 
             <div className="flex items-center gap-2">

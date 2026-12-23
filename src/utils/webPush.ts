@@ -34,6 +34,7 @@ function buildPushPrefsPayload(
     methodId,
     prayersEnabled: settings.prayersEnabled,
     prayerLeadMinutes: settings.prayerLeadMinutes,
+    tenMinReminderEnabled: settings.tenMinReminderEnabled !== false,
     adhanVoiceId: settings.adhanVoiceId,
     adhanUseSpecialFajr: settings.adhanUseSpecialFajr,
     salawatEnabled: settings.salawatEnabled,
@@ -44,6 +45,17 @@ function buildPushPrefsPayload(
     istighfarIntervalMinutes: settings.istighfarIntervalMinutes,
     nafahatEnabled: settings.nafahatEnabled,
     nafahatIntervalHours: settings.nafahatIntervalHours,
+    morningAdhkarEnabled: settings.morningAdhkarEnabled,
+    morningAdhkarTime: settings.morningAdhkarTime,
+    eveningAdhkarEnabled: settings.eveningAdhkarEnabled,
+    eveningAdhkarTime: settings.eveningAdhkarTime,
+    wirdEnabled: settings.wirdReminderEnabled,
+    wirdTime: settings.wirdReminderTime,
+    qiyamEnabled: settings.qiyamEnabled,
+    qiyamTime: settings.qiyamTime,
+    sadaqahEnabled: settings.sadaqahEnabled,
+    sadaqahTime: settings.sadaqahTime,
+    fridayEnabled: settings.fridayEnabled,
   };
 }
 

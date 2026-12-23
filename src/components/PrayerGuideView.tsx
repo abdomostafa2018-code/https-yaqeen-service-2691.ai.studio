@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
-import { ChevronRight, ChevronLeft, Copy, Check, Play, Pause, Volume2, AlertCircle } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { ChevronRight, ChevronLeft, Download, Check } from 'lucide-react';
 import type { CityInfo, PrayerGuideSubTab } from '../types';
 import {
   ADHAN_LINES,
@@ -26,6 +26,7 @@ import {
 import { PrayerPostureSVG } from './PrayerPostureSVG';
 import { QiblaCompass } from './QiblaCompass';
 import { UmrahGuidePanel } from './UmrahGuidePanel';
+import { saveCardAsImage } from '../utils/saveCardImage';
 
 interface PrayerGuideViewProps {
   selectedCity: CityInfo;
@@ -56,68 +57,6 @@ export function PrayerGuideView({
   const [purificationTab, setPurificationTab] = useState<'wudu' | 'tayammum' | 'ghusl' | 'khuff'>('wudu');
   const [specialId, setSpecialId] = useState<string>(SPECIAL_PRAYERS[0].id);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [activeAdhanId, setActiveAdhanId] = useState<string | null>(null);
-  const [adhanPlaying, setAdhanPlaying] = useState(false);
-  const [adhanError, setAdhanError] = useState<string | null>(null);
-  const adhanAudioRef = useRef<HTMLAudioElement | null>(null);
-
-  const ADHAN_TRACKS = [
-    {
-      id: 'makkah',
-      title: 'أذان الحرم المكي الشريف',
-      subtitle: 'الشيخ علي أحمد ملا — نداء خاشع من مكة المكرمة',
-      url: 'https://www.islamcan.com/audio/adhan/azan1.mp3',
-    },
-    {
-      id: 'madinah',
-      title: 'أذان المسجد النبوي الشريف',
-      subtitle: 'نداء مهيب من المدينة المنورة',
-      url: 'https://www.islamcan.com/audio/adhan/azan2.mp3',
-    },
-    {
-      id: 'egypt',
-      title: 'أذان القاهرة العريق',
-      subtitle: 'التلاوة المصرية الأصيلة للأذان',
-      url: 'https://www.islamcan.com/audio/adhan/azan5.mp3',
-    },
-    {
-      id: 'fajr-alafasy',
-      title: 'أذان الفجر — الشيخ مشاري العفاسي',
-      subtitle: 'يتضمن «الصلاة خيرٌ من النوم»',
-      url: 'https://www.islamcan.com/audio/adhan/azan19.mp3',
-    },
-  ];
-
-  const handleToggleAdhan = (id: string, url: string) => {
-    const audio = adhanAudioRef.current;
-    if (!audio) return;
-    if (activeAdhanId === id && adhanPlaying) {
-      audio.pause();
-      setAdhanPlaying(false);
-      return;
-    }
-    setAdhanError(null);
-    setActiveAdhanId(id);
-    audio.pause();
-    audio.src = url;
-    audio.load();
-    audio
-      .play()
-      .then(() => setAdhanPlaying(true))
-      .catch(() => {
-        setAdhanPlaying(false);
-        setAdhanError('تعذّر تشغيل صوت الأذان الآن — تأكد من الاتصال بالإنترنت ثم أعد المحاولة.');
-      });
-  };
-
-  useEffect(() => {
-    return () => {
-      if (adhanAudioRef.current) {
-        adhanAudioRef.current.pause();
-        adhanAudioRef.current.src = '';
-      }
-    };
-  }, []);
 
   useEffect(() => {
     if (initialTab) {
@@ -128,10 +67,17 @@ export function PrayerGuideView({
   const currentStep = PRAYER_STEPS[stepIdx];
   const currentSpecial = SPECIAL_PRAYERS.find((p) => p.id === specialId) ?? SPECIAL_PRAYERS[0];
 
-  const handleCopy = (text: string, key: string) => {
-    navigator.clipboard?.writeText(text).catch(() => undefined);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 1800);
+  const handleSaveImage = async (text: string, key: string, title: string) => {
+    const ok = await saveCardAsImage({
+      text,
+      source: 'دليل الصلاة والطهارة · تطبيق يقين',
+      title,
+      filename: `yaqeen-${key}.png`,
+    });
+    if (ok) {
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 1800);
+    }
   };
 
   return (
@@ -238,18 +184,18 @@ export function PrayerGuideView({
                 </span>
                 <button
                   type="button"
-                  onClick={() => handleCopy(currentStep.dhikr, `step-${currentStep.id}`)}
+                  onClick={() => void handleSaveImage(currentStep.dhikr, `step-${currentStep.id}`, currentStep.title)}
                   className="inline-flex items-center gap-1 text-xs text-[#5E625D] dark:text-[#B4B9B3] hover:text-[#14533C] dark:hover:text-[#66C7A3]"
                 >
                   {copiedKey === `step-${currentStep.id}` ? (
                     <>
                       <Check className="w-3.5 h-3.5" />
-                      <span>تم النسخ</span>
+                      <span>تم الحفظ</span>
                     </>
                   ) : (
                     <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>نسخ</span>
+                      <Download className="w-3.5 h-3.5" />
+                      <span>حفظ كصورة</span>
                     </>
                   )}
                 </button>
@@ -404,11 +350,11 @@ export function PrayerGuideView({
                     </span>
                     <button
                       type="button"
-                      onClick={() => handleCopy(d.text, d.key)}
+                      onClick={() => void handleSaveImage(d.text, d.key, d.title)}
                       className="inline-flex items-center gap-1 text-xs text-[#5E625D] dark:text-[#B4B9B3] hover:text-[#14533C]"
                     >
-                      {copiedKey === d.key ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedKey === d.key ? 'نُسخ' : 'نسخ'}</span>
+                      {copiedKey === d.key ? <Check className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
+                      <span>{copiedKey === d.key ? 'حُفظت' : 'حفظ كصورة'}</span>
                     </button>
                   </div>
                   <p className="font-editorial text-lg leading-loose text-[#14533C] dark:text-[#84D4B5]">
@@ -770,70 +716,6 @@ export function PrayerGuideView({
       {/* 4. Adhan, Audio Adhan, Post-Adhan Dua & Iqamah */}
       {activeTab === 'adhan' && (
         <div className="space-y-6">
-          <audio
-            ref={adhanAudioRef}
-            preload="none"
-            onEnded={() => setAdhanPlaying(false)}
-            onError={() => {
-              setAdhanPlaying(false);
-              setAdhanError('تعذّر تحميل ملف الأذان الصوتي حالياً.');
-            }}
-          />
-
-          {/* Audio Adhan Player Strip */}
-          <section className="rounded-2xl bg-gradient-to-l from-[#0E3B2B] to-[#14533C] text-white p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h2 className="text-lg sm:text-xl font-semibold inline-flex items-center gap-2">
-                  <Volume2 className="w-5 h-5 text-[#E2C27A]" />
-                  <span>الاستماع إلى الأذان بصوت أشهر المؤذنين</span>
-                </h2>
-                <p className="text-xs text-white/80 mt-0.5">
-                  اختر أي أذان للاستماع إليه وترديد ألفاظه بهدوء مع المؤذن.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {ADHAN_TRACKS.map((track) => {
-                const isActive = activeAdhanId === track.id && adhanPlaying;
-                return (
-                  <button
-                    key={track.id}
-                    type="button"
-                    onClick={() => handleToggleAdhan(track.id, track.url)}
-                    className={`text-right rounded-xl p-4 border transition-all flex items-start justify-between gap-2.5 ${
-                      isActive
-                        ? 'bg-white text-[#14533C] border-white shadow-md'
-                        : 'bg-white/10 text-white border-white/15 hover:bg-white/20'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold leading-snug">{track.title}</div>
-                      <div className={`text-[11px] mt-1 ${isActive ? 'text-[#575A55]' : 'text-white/75'}`}>
-                        {track.subtitle}
-                      </div>
-                    </div>
-                    <span
-                      className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
-                        isActive ? 'bg-[#14533C] text-white' : 'bg-white/20 text-white'
-                      }`}
-                    >
-                      {isActive ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {adhanError && (
-              <div className="rounded-xl bg-amber-500/20 border border-amber-300/40 px-3.5 py-2 text-xs text-amber-100 flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0" />
-                <span>{adhanError}</span>
-              </div>
-            )}
-          </section>
-
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-8 rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 overflow-x-auto">
               <h2 className="text-xl font-semibold text-[#181A18] dark:text-[#F2EFE9]">
@@ -873,11 +755,11 @@ export function PrayerGuideView({
                   </span>
                   <button
                     type="button"
-                    onClick={() => handleCopy(POST_ADHAN_DUA, 'post-adhan')}
+                    onClick={() => void handleSaveImage(POST_ADHAN_DUA, 'post-adhan', 'الدعاء بعد الأذان')}
                     className="inline-flex items-center gap-1 text-xs hover:text-[#14533C]"
                   >
-                    {copiedKey === 'post-adhan' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedKey === 'post-adhan' ? 'نُسخ' : 'نسخ'}</span>
+                    {copiedKey === 'post-adhan' ? <Check className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
+                    <span>{copiedKey === 'post-adhan' ? 'حُفظت' : 'حفظ كصورة'}</span>
                   </button>
                 </div>
                 <p className="font-editorial text-xl leading-relaxed text-[#1E1A12] dark:text-[#F2EAD8]">

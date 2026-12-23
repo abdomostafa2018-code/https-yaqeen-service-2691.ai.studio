@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Play,
   Pause,
@@ -9,18 +10,24 @@ import {
   Sparkles,
   Volume2,
   VolumeX,
+  Loader2,
 } from 'lucide-react';
 import type { ReciterInfo } from '../types';
 import { buildAyahAudioUrl, FEATURED_VERSES, RECITERS } from '../data/quranData';
 import {
-  computeAyahSlotProgress,
   drawAnimatedVerseLines,
   drawAudioWaveBars,
-  fetchAcousticTimingForUrls,
+  fetchPerAyahAcousticProfiles,
   fitWrappedVerseToBox,
-  mapAudioProgressToSpeechProgress,
+  mapSingleAyahToGlobalProgress,
+  splitVerseIntoAyahTexts,
   type AcousticTimingProfile,
 } from '../utils/verseCanvasMotion';
+import {
+  YA_STOP_AUDIO_EVENT,
+  stopAllAppAudio,
+  toAudioProxyUrl,
+} from '../utils/audioSpeech';
 
 export const SCENE_IMAGES: Record<
   | 'dawn'
@@ -88,14 +95,18 @@ export function VerseVideoPlayer({
   globalAudioPlaying = false,
   onOpenCardMaker,
 }: VerseVideoPlayerProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fullCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const imagesRef = useRef<Record<string, HTMLImageElement>>({});
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const userManuallyMutedRef = useRef(false);
+  const userHasInteractedRef = useRef(false);
 
   const [verseIdx, setVerseIdx] = useState(0);
   const [isPlaying, setIsPlaying] = useState(true);
   const [audioEnabled, setAudioEnabled] = useState(false);
+  const [audioLoading, setAudioLoading] = useState(false);
   const [volume, setVolume] = useState(0.9);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [progress, setProgress] = useState(0);
@@ -105,7 +116,9 @@ export function VerseVideoPlayer({
   const lastFrameRef = useRef<number | null>(null);
   const ayahSubIdxRef = useRef(0);
   const usedFallbackRef = useRef(false);
-  const acousticProfileRef = useRef<AcousticTimingProfile | null>(null);
+  const usedProxyRef = useRef(false);
+  const gestureStartedUrlRef = useRef<string | null>(null);
+  const perAyahProfilesRef = useRef<(AcousticTimingProfile | null)[]>([]);
   const audioEnabledRef = useRef(audioEnabled);
   audioEnabledRef.current = audioEnabled;
   const isPlayingRef = useRef(isPlaying);
@@ -131,13 +144,60 @@ export function VerseVideoPlayer({
     return ayahReciters[0] ?? RECITERS[0];
   }, [selectedReciter, ayahReciters]);
 
-  // If the global bottom player starts playing, mute the home video player so voices never clash
+  // If the global bottom player starts playing or another audio source fires, pause cleanly
   useEffect(() => {
     if (globalAudioPlaying && audioEnabled) {
       setAudioEnabled(false);
       audioRef.current?.pause();
     }
   }, [globalAudioPlaying, audioEnabled]);
+
+  useEffect(() => {
+    const onStopOther = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source === 'verse-video') return;
+      setAudioEnabled(false);
+      audioRef.current?.pause();
+    };
+    const markInteracted = () => {
+      userHasInteractedRef.current = true;
+    };
+    window.addEventListener(YA_STOP_AUDIO_EVENT, onStopOther);
+    window.addEventListener('pointerdown', markInteracted, { passive: true, once: true });
+    window.addEventListener('keydown', markInteracted, { passive: true, once: true });
+    return () => {
+      window.removeEventListener(YA_STOP_AUDIO_EVENT, onStopOther);
+    };
+  }, []);
+
+  // Auto-play audio+animation when scrolled into view, pause immediately when scrolled away
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.45) {
+          setIsPlaying(true);
+          if (!userManuallyMutedRef.current && !globalAudioPlaying && userHasInteractedRef.current) {
+            stopAllAppAudio('verse-video');
+            setAudioEnabled(true);
+            setAudioError(null);
+          }
+        } else if (!entry.isIntersecting || entry.intersectionRatio < 0.2) {
+          if (!isFullscreen) {
+            audioRef.current?.pause();
+            setAudioEnabled(false);
+            setIsPlaying(false);
+          }
+        }
+      },
+      { threshold: [0, 0.2, 0.45, 0.7] }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [globalAudioPlaying, isFullscreen]);
 
   // Preload generated images safely
   useEffect(() => {
@@ -154,7 +214,8 @@ export function VerseVideoPlayer({
     targetVerseIdx: number,
     subIdx: number,
     reciter: ReciterInfo,
-    useFallback = false
+    useFallback = false,
+    useProxy = false
   ) => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -162,28 +223,42 @@ export function VerseVideoPlayer({
     const ayahNum = verse.ayahNumbers[subIdx];
     if (!ayahNum) return;
 
-    const url = buildAyahAudioUrl(reciter, verse.surahNumber, ayahNum, useFallback);
-    if (!url) return;
+    const rawUrl = buildAyahAudioUrl(reciter, verse.surahNumber, ayahNum, useFallback);
+    if (!rawUrl) return;
+    const url = useProxy ? toAudioProxyUrl(rawUrl) : rawUrl;
 
     ayahSubIdxRef.current = subIdx;
     usedFallbackRef.current = useFallback;
+    usedProxyRef.current = useProxy;
     setAudioError(null);
+    setAudioLoading(true);
 
     audio.volume = volume;
     audio.muted = volume <= 0.001;
     if (audio.src !== url) {
       audio.src = url;
+      audio.load();
     }
-    audio.currentTime = 0;
+    try {
+      audio.currentTime = 0;
+    } catch {
+      // metadata may not be ready yet
+    }
+    gestureStartedUrlRef.current = url;
     audio
       .play()
       .then(() => {
-        // playing cleanly
+        setAudioLoading(false);
       })
       .catch((err) => {
         if (err?.name === 'AbortError') return;
+        setAudioLoading(false);
+        if (!useProxy) {
+          playCurrentVerseAudio(targetVerseIdx, subIdx, reciter, useFallback, true);
+          return;
+        }
         if (!useFallback && reciter.everyAyahFallbackFolder) {
-          playCurrentVerseAudio(targetVerseIdx, subIdx, reciter, true);
+          playCurrentVerseAudio(targetVerseIdx, subIdx, reciter, true, false);
           return;
         }
         setAudioError('اضغط زر الصوت مرة أخرى لتشغيل تلاوة المقرئ (يتطلب إنترنت).');
@@ -204,7 +279,18 @@ export function VerseVideoPlayer({
     if (!audio) return;
 
     if (!audioEnabled || !isPlaying) {
+      gestureStartedUrlRef.current = null;
+      setAudioLoading(false);
       audio.pause();
+      return;
+    }
+
+    const verse = FEATURED_VERSES[verseIdx];
+    const ayahNum = verse.ayahNumbers[ayahSubIdxRef.current] ?? verse.ayahNumbers[0];
+    const targetUrl = buildAyahAudioUrl(activeReciter, verse.surahNumber, ayahNum, false);
+    if (gestureStartedUrlRef.current && targetUrl && gestureStartedUrlRef.current === targetUrl) {
+      // Already triggered cleanly inside the user's click handler — avoid aborting first play
+      gestureStartedUrlRef.current = null;
       return;
     }
 
@@ -212,10 +298,10 @@ export function VerseVideoPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [verseIdx, activeReciter.id, audioEnabled, isPlaying]);
 
-  // Analyze real MP3 speech onset/pauses in the background so highlights lock to the reciter's voice
+  // Analyze each ayah's real MP3 speech onset/pauses independently so multi-ayah slides stay locked word-for-word
   useEffect(() => {
     let cancelled = false;
-    acousticProfileRef.current = null;
+    perAyahProfilesRef.current = [];
     if (!audioEnabled) return;
 
     const verse = FEATURED_VERSES[verseIdx];
@@ -224,8 +310,8 @@ export function VerseVideoPlayer({
       .filter((u): u is string => Boolean(u));
     if (urls.length === 0) return;
 
-    fetchAcousticTimingForUrls(urls).then((profile) => {
-      if (!cancelled) acousticProfileRef.current = profile;
+    fetchPerAyahAcousticProfiles(urls).then((profiles) => {
+      if (!cancelled) perAyahProfilesRef.current = profiles;
     });
 
     return () => {
@@ -243,7 +329,7 @@ export function VerseVideoPlayer({
       const verse = FEATURED_VERSES[verseIdx];
       const nextSub = ayahSubIdxRef.current + 1;
       if (nextSub < verse.ayahNumbers.length) {
-        playCurrentVerseAudio(verseIdx, nextSub, activeReciter, false);
+        playCurrentVerseAudio(verseIdx, nextSub, activeReciter, false, false);
       } else {
         elapsedRef.current = 0;
         setProgress(0);
@@ -253,8 +339,12 @@ export function VerseVideoPlayer({
 
     const onError = () => {
       if (!audioEnabledRef.current) return;
+      if (!usedProxyRef.current) {
+        playCurrentVerseAudio(verseIdx, ayahSubIdxRef.current, activeReciter, usedFallbackRef.current, true);
+        return;
+      }
       if (!usedFallbackRef.current && activeReciter.everyAyahFallbackFolder) {
-        playCurrentVerseAudio(verseIdx, ayahSubIdxRef.current, activeReciter, true);
+        playCurrentVerseAudio(verseIdx, ayahSubIdxRef.current, activeReciter, true, false);
         return;
       }
       setAudioError('تعذّر تحميل صوت الآية لهذا القارئ الآن.');
@@ -271,13 +361,33 @@ export function VerseVideoPlayer({
       }
     };
 
+    const onLoadStart = () => {
+      if (audioEnabledRef.current) setAudioLoading(true);
+    };
+    const onWaiting = () => {
+      if (audioEnabledRef.current) setAudioLoading(true);
+    };
+    const onCanPlay = () => setAudioLoading(false);
+    const onPlaying = () => setAudioLoading(false);
+    const onPause = () => setAudioLoading(false);
+
     audio.addEventListener('ended', onEnded);
     audio.addEventListener('error', onError);
     audio.addEventListener('timeupdate', onTimeUpdate);
+    audio.addEventListener('loadstart', onLoadStart);
+    audio.addEventListener('waiting', onWaiting);
+    audio.addEventListener('canplay', onCanPlay);
+    audio.addEventListener('playing', onPlaying);
+    audio.addEventListener('pause', onPause);
     return () => {
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('error', onError);
       audio.removeEventListener('timeupdate', onTimeUpdate);
+      audio.removeEventListener('loadstart', onLoadStart);
+      audio.removeEventListener('waiting', onWaiting);
+      audio.removeEventListener('canplay', onCanPlay);
+      audio.removeEventListener('playing', onPlaying);
+      audio.removeEventListener('pause', onPause);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [verseIdx, activeReciter]);
@@ -497,25 +607,20 @@ export function VerseVideoPlayer({
       let verseProgressNorm = Math.min(1, Math.max(0, (tNorm - 0.08) / 0.82));
       let envelopeEnergy: number | null = null;
       if (audioEnabledRef.current && audio && Number.isFinite(audio.duration) && audio.duration > 0) {
-        const splitAyahs = activeVerse.text.split('۝').map((s) => s.trim()).filter(Boolean);
-        const ayahTexts =
-          splitAyahs.length === activeVerse.ayahNumbers.length
-            ? splitAyahs
-            : activeVerse.ayahNumbers.map(() => activeVerse.text);
-        const rawAudioNorm = computeAyahSlotProgress(
-          ayahSubIdxRef.current,
-          audio.currentTime / audio.duration,
-          ayahTexts,
-          acousticProfileRef.current
-        );
-        const mapped = mapAudioProgressToSpeechProgress(
-          rawAudioNorm,
-          acousticProfileRef.current,
-          0,
-          audio.duration * activeVerse.ayahNumbers.length
-        );
-        verseProgressNorm = mapped.speechProgress;
-        envelopeEnergy = mapped.envelopeEnergy;
+        if (audio.paused || audio.currentTime <= 0.01) {
+          verseProgressNorm = 0;
+        } else {
+          const ayahTexts = splitVerseIntoAyahTexts(activeVerse.text, activeVerse.ayahNumbers.length);
+          const mapped = mapSingleAyahToGlobalProgress({
+            ayahIndex: ayahSubIdxRef.current,
+            ayahCurrentTime: audio.currentTime,
+            ayahDuration: audio.duration,
+            ayahTexts,
+            ayahProfile: perAyahProfilesRef.current[ayahSubIdxRef.current] ?? null,
+          });
+          verseProgressNorm = mapped.speechProgress;
+          envelopeEnergy = mapped.envelopeEnergy;
+        }
       }
 
       const isAudioActivelyPlaying =
@@ -579,10 +684,13 @@ export function VerseVideoPlayer({
   };
 
   const handleToggleAudio = () => {
+    userHasInteractedRef.current = true;
     const next = !audioEnabled;
+    userManuallyMutedRef.current = !next;
     audioEnabledRef.current = next;
     setAudioEnabled(next);
     if (next) {
+      stopAllAppAudio('verse-video');
       isPlayingRef.current = true;
       setIsPlaying(true);
       setAudioError(null);
@@ -590,6 +698,8 @@ export function VerseVideoPlayer({
       // Invoke play directly inside the user click gesture so browsers play immediately on the first tap
       playCurrentVerseAudio(verseIdx, ayahSubIdxRef.current, activeReciter, false);
     } else {
+      gestureStartedUrlRef.current = null;
+      setAudioLoading(false);
       audioRef.current?.pause();
     }
   };
@@ -599,7 +709,10 @@ export function VerseVideoPlayer({
       {/* Dedicated audio element for the Home Verse Video Player */}
       <audio ref={audioRef} preload="auto" />
 
-      <div className="relative flex flex-col justify-between overflow-hidden rounded-2xl bg-[#0B1B16] border border-[#14533C]/15 dark:border-white/10 h-full min-h-[380px]">
+      <div
+        ref={containerRef}
+        className="relative flex flex-col justify-between overflow-hidden rounded-2xl bg-[#0B1B16] border border-[#14533C]/15 dark:border-white/10 h-full min-h-[380px]"
+      >
         {/* Interactive HTML5 Animated Video Canvas */}
         <canvas
           ref={canvasRef}
@@ -621,8 +734,20 @@ export function VerseVideoPlayer({
             }`}
             title={audioEnabled ? 'كتم صوت المقرئ' : 'تشغيل تلاوة الآية بصوت المقرئ'}
           >
-            {audioEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-            <span>{audioEnabled ? 'صوت المقرئ يعمل' : 'تشغيل صوت المقرئ'}</span>
+            {audioLoading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : audioEnabled ? (
+              <Volume2 className="w-3.5 h-3.5" />
+            ) : (
+              <VolumeX className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {audioLoading
+                ? 'جارٍ التحميل...'
+                : audioEnabled
+                ? 'صوت المقرئ يعمل'
+                : 'تشغيل صوت المقرئ'}
+            </span>
           </button>
 
           <button
@@ -754,8 +879,13 @@ export function VerseVideoPlayer({
       </div>
 
       {/* Fullscreen Video Modal */}
-      {isFullscreen && (
-        <div className="fixed inset-0 z-50 bg-black/95 flex flex-col items-center justify-center p-4 sm:p-8 animate-fade-in">
+      {isFullscreen &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-[100] bg-black/95 flex flex-col items-center justify-center p-4 sm:p-8"
+          >
           <div className="w-full max-w-5xl flex items-center justify-between mb-4 text-[#F5EFE0] gap-3">
             <span className="text-sm font-medium truncate">
               {currentVerse.source} — {activeReciter.name}
@@ -806,11 +936,24 @@ export function VerseVideoPlayer({
                   : 'bg-white/10 text-white hover:bg-white/20'
               }`}
             >
-              {audioEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-              <span>{audioEnabled ? 'كتم الصوت' : 'تشغيل صوت المقرئ'}</span>
+              {audioLoading ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : audioEnabled ? (
+                <Volume2 className="w-4 h-4" />
+              ) : (
+                <VolumeX className="w-4 h-4" />
+              )}
+              <span>
+                {audioLoading
+                  ? 'جارٍ التحميل...'
+                  : audioEnabled
+                  ? 'كتم الصوت'
+                  : 'تشغيل صوت المقرئ'}
+              </span>
             </button>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

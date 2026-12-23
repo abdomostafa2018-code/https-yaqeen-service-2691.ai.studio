@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { Trophy, Play, RotateCcw, CheckCircle2, XCircle, Sparkles } from 'lucide-react';
+import { Trophy, Play, RotateCcw, CheckCircle2, XCircle, Sparkles, Award, Download } from 'lucide-react';
 import { SURAH_AUDIO_LIST, toArabicIndic } from '../data/quranData';
+import yaqeenLogoUrl from '../assets/images/yaqeen_logo_mark_1797841386479.jpg';
 
 type Difficulty = 'easy' | 'medium' | 'hard';
 type QuizMode = 'mixed' | 'surah-from-clue' | 'ayah-count' | 'word-count' | 'revelation';
@@ -153,6 +154,171 @@ export function QuranKnowledgeQuizView() {
   const [picked, setPicked] = useState<number | null>(null);
   const [score, setScore] = useState(0);
   const [finished, setFinished] = useState(false);
+  const [participantName, setParticipantName] = useState('');
+  const [certStatus, setCertStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+
+  const downloadCertificate = async () => {
+    setCertStatus('saving');
+    try {
+      const width = 1400;
+      const height = 980;
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('canvas');
+
+      // Rich emerald-ivory Islamic certificate background
+      const bgGrad = ctx.createLinearGradient(0, 0, width, height);
+      bgGrad.addColorStop(0, '#0C2B20');
+      bgGrad.addColorStop(0.5, '#123D2E');
+      bgGrad.addColorStop(1, '#081D15');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, width, height);
+
+      // Subtle inner cream frame
+      ctx.fillStyle = '#FBF8F1';
+      ctx.beginPath();
+      ctx.roundRect(54, 54, width - 108, height - 108, 28);
+      ctx.fill();
+
+      // Double gold ornamental borders
+      ctx.strokeStyle = '#C9A452';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.roundRect(78, 78, width - 156, height - 156, 20);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(20, 83, 60, 0.35)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(96, 96, width - 192, height - 192, 16);
+      ctx.stroke();
+
+      // Corner gold accents
+      const drawCorner = (x: number, y: number) => {
+        ctx.fillStyle = '#C9A452';
+        ctx.beginPath();
+        ctx.arc(x, y, 8, 0, Math.PI * 2);
+        ctx.fill();
+      };
+      drawCorner(96, 96);
+      drawCorner(width - 96, 96);
+      drawCorner(96, height - 96);
+      drawCorner(width - 96, height - 96);
+
+      // Load and draw Yaqeen logo mark
+      try {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        await new Promise<void>((resolve) => {
+          img.onload = () => resolve();
+          img.onerror = () => resolve();
+          img.src = yaqeenLogoUrl;
+        });
+        if (img.naturalWidth > 0) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.roundRect(width / 2 - 48, 128, 96, 96, 20);
+          ctx.clip();
+          ctx.drawImage(img, width / 2 - 48, 128, 96, 96);
+          ctx.restore();
+          ctx.strokeStyle = '#C9A452';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.roundRect(width / 2 - 48, 128, 96, 96, 20);
+          ctx.stroke();
+        }
+      } catch {
+        // skip logo gracefully if load fails
+      }
+
+      ctx.direction = 'rtl';
+      ctx.textAlign = 'center';
+
+      // Certificate header
+      ctx.fillStyle = '#14533C';
+      ctx.font = 'bold 48px "Amiri", "IBM Plex Sans Arabic", serif';
+      ctx.fillText('شهادة تقدير وتفوّق', width / 2, 295);
+
+      ctx.fillStyle = '#9A7B3E';
+      ctx.font = '600 22px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText('مسابقة اختبار المعلومات في القرآن الكريم · منصة يقين', width / 2, 342);
+
+      // Gold divider line
+      ctx.strokeStyle = '#D4B46E';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(width / 2 - 220, 372);
+      ctx.lineTo(width / 2 + 220, 372);
+      ctx.stroke();
+
+      ctx.fillStyle = '#4B514B';
+      ctx.font = '500 26px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText('تشهد منصة يقين بأنّ الأخ الفاضل / الأخت الفاضلة:', width / 2, 438);
+
+      const displayName = participantName.trim() || 'حافظ وقارئ القرآن الكريم';
+      ctx.fillStyle = '#0E3B2B';
+      ctx.font = 'bold 56px "Amiri", "IBM Plex Sans Arabic", serif';
+      ctx.fillText(displayName, width / 2, 520);
+
+      // Underline beneath name
+      ctx.strokeStyle = 'rgba(201, 164, 82, 0.7)';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(width / 2 - 280, 548);
+      ctx.lineTo(width / 2 + 280, 548);
+      ctx.stroke();
+
+      const pct = Math.round((score / Math.max(1, questions.length)) * 100);
+      const diffLabel = difficulty === 'easy' ? 'سهل' : difficulty === 'medium' ? 'متوسط' : 'صعب';
+
+      ctx.fillStyle = '#3E443E';
+      ctx.font = '500 26px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(
+        `قد أتمّ اختبار المعرفة القرآنية (المستوى: ${diffLabel}) بنجاح، محرزاً نتيجة:`,
+        width / 2,
+        612
+      );
+
+      // Score badge box
+      ctx.fillStyle = '#14533C';
+      ctx.beginPath();
+      ctx.roundRect(width / 2 - 190, 646, 380, 86, 18);
+      ctx.fill();
+
+      ctx.fillStyle = '#F6DF9F';
+      ctx.font = 'bold 42px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(`${toArabicIndic(score)} من ${toArabicIndic(questions.length)} (${toArabicIndic(pct)}٪)`, width / 2, 704);
+
+      const todayStr = new Intl.DateTimeFormat('ar-EG', {
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+      }).format(new Date());
+
+      ctx.fillStyle = '#6A706A';
+      ctx.font = '500 21px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(`«خَيْرُكُمْ مَنْ تَعَلَّمَ الْقُرْآنَ وَعَلَّمَهُ» · رواه البخاري`, width / 2, 795);
+
+      ctx.fillStyle = '#7E847E';
+      ctx.font = '500 19px "IBM Plex Sans Arabic", sans-serif';
+      ctx.fillText(`تاريخ الإصدار: ${todayStr}  ·  منصة يقين الإسلامية`, width / 2, 848);
+
+      const dataUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `شهادة-يقين-القرآن-${Date.now()}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+
+      setCertStatus('saved');
+      setTimeout(() => setCertStatus('idle'), 2600);
+    } catch {
+      setCertStatus('idle');
+    }
+  };
 
   const bankStats = useMemo(() => {
     const surahs = SURAH_AUDIO_LIST.length;
@@ -296,7 +462,7 @@ export function QuranKnowledgeQuizView() {
           </p>
         </section>
       ) : finished ? (
-        <section className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-8 text-center space-y-5">
+        <section className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 sm:p-8 text-center space-y-5">
           <Sparkles className="w-10 h-10 text-[#D4B46E] mx-auto" />
           <h2 className="text-2xl font-bold text-[#181A18] dark:text-[#F2EFE9]">أتممت الاختبار بحمد الله</h2>
           <p className="text-4xl font-bold text-[#14533C] dark:text-[#66C7A3] tabular-nums">
@@ -305,7 +471,39 @@ export function QuranKnowledgeQuizView() {
           <p className="text-sm text-[#5E625D] dark:text-[#A5AEA8]">
             نسبة الإجابات الصحيحة: {toArabicIndic(Math.round((score / Math.max(1, questions.length)) * 100))}٪
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-3">
+
+          {/* Appreciation Certificate Generator */}
+          <div className="max-w-md mx-auto rounded-2xl bg-[#FBF6EA] dark:bg-[#181610] border border-[#C9B382]/45 p-4 sm:p-5 space-y-3 text-right">
+            <div className="flex items-center gap-2 text-[#8C6C2F] dark:text-[#E2C27A] font-semibold text-sm">
+              <Award className="w-4 h-4" />
+              <span>احصل على شهادة تقدير باسمك</span>
+            </div>
+            <input
+              type="text"
+              value={participantName}
+              onChange={(e) => setParticipantName(e.target.value)}
+              maxLength={60}
+              placeholder="اكتب اسمك ليظهر على الشهادة..."
+              className="w-full rounded-xl bg-white dark:bg-[#0D1412] border border-[#C9B382]/45 px-3.5 py-2.5 text-sm text-[#181A18] dark:text-[#F2EFE9] focus:outline-none focus:ring-2 focus:ring-[#C9B382]/50"
+            />
+            <button
+              type="button"
+              onClick={() => void downloadCertificate()}
+              disabled={certStatus === 'saving'}
+              className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#9A7B3E] hover:bg-[#826630] text-white text-sm font-bold transition-colors cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>
+                {certStatus === 'saving'
+                  ? 'جارٍ تصميم الشهادة...'
+                  : certStatus === 'saved'
+                  ? 'تم تحميل شهادة التقدير بنجاح'
+                  : 'تحميل شهادة التقدير (صورة عالية الدقة)'}
+              </span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
             <button
               type="button"
               onClick={handleStart}

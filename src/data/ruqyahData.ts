@@ -1,3 +1,8 @@
+export interface RuqyahAyahEntry {
+  numberInSurah: number;
+  text: string;
+}
+
 export interface RuqyahItem {
   id: string;
   category: 'قرآنية' | 'نبوية';
@@ -10,6 +15,7 @@ export interface RuqyahItem {
   ayahFrom?: number;
   ayahTo?: number;
   ayahRangeLabel?: string;
+  ayahs?: RuqyahAyahEntry[];
 }
 
 export const RUQYAH_GUIDELINES: string[] = [
@@ -32,6 +38,15 @@ export const RUQYAH_ITEMS: RuqyahItem[] = [
     ayahFrom: 1,
     ayahTo: 7,
     ayahRangeLabel: 'الآيات ١–٧',
+    ayahs: [
+      { numberInSurah: 1, text: 'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ' },
+      { numberInSurah: 2, text: 'الْحَمْدُ لِلَّهِ رَبِّ الْعَالَمِينَ' },
+      { numberInSurah: 3, text: 'الرَّحْمَٰنِ الرَّحِيمِ' },
+      { numberInSurah: 4, text: 'مَالِكِ يَوْمِ الدِّينِ' },
+      { numberInSurah: 5, text: 'إِيَّاكَ نَعْبُدُ وَإِيَّاكَ نَسْتَعِينُ' },
+      { numberInSurah: 6, text: 'اهْدِنَا الصِّرَاطَ الْمُسْتَقِيمَ' },
+      { numberInSurah: 7, text: 'صِرَاطَ الَّذِينَ أَنْعَمْتَ عَلَيْهِمْ غَيْرِ الْمَغْضُوبِ عَلَيْهِمْ وَلَا الضَّالِّينَ' },
+    ],
   },
   {
     id: 'rq-kursi',
@@ -45,6 +60,12 @@ export const RUQYAH_ITEMS: RuqyahItem[] = [
     ayahFrom: 255,
     ayahTo: 255,
     ayahRangeLabel: 'الآية ٢٥٥',
+    ayahs: [
+      {
+        numberInSurah: 255,
+        text: 'اللَّهُ لَا إِلَٰهَ إِلَّا هُوَ الْحَيُّ الْقَيُّومُ ۚ لَا تَأْخُذُهُ سِنَةٌ وَلَا نَوْمٌ ۚ لَّهُ مَا فِي السَّمَاوَاتِ وَمَا فِي الْأَرْضِ ۗ مَن ذَا الَّذِي يَشْفَعُ عِندَهُ إِلَّا بِإِذْنِهِ ۚ يَعْلَمُ مَا بَيْنَ أَيْدِيهِمْ وَمَا خَلْفَهُمْ ۖ وَلَا يُحِيطُونَ بِشَيْءٍ مِّنْ عِلْمِهِ إِلَّا بِمَا شَاءَ ۚ وَسِعَ كُرْسِيُّهُ السَّمَاوَاتِ وَالْأَرْضَ ۖ وَلَا يَئُودُهُ حِفْظُهُمَا ۚ وَهُوَ الْعَلِيُّ الْعَظِيمُ',
+      },
+    ],
   },
   {
     id: 'rq-baqarah-end',
@@ -58,6 +79,16 @@ export const RUQYAH_ITEMS: RuqyahItem[] = [
     ayahFrom: 285,
     ayahTo: 286,
     ayahRangeLabel: 'الآيتان ٢٨٥–٢٨٦',
+    ayahs: [
+      {
+        numberInSurah: 285,
+        text: 'آمَنَ الرَّسُولُ بِمَا أُنزِلَ إِلَيْهِ مِن رَّبِّهِ وَالْمُؤْمِنُونَ ۚ كُلٌّ آمَنَ بِاللَّهِ وَمَلَائِكَتِهِ وَكُتُبِهِ وَرُسُلِهِ لَا نُفَرِّقُ بَيْنَ أَحَدٍ مِّن رُّسُلِهِ ۚ وَقَالُوا سَمِعْنَا وَأَطَعْنَا ۖ غُفْرَانَكَ رَبَّنَا وَإِلَيْكَ الْمَصِيرُ',
+      },
+      {
+        numberInSurah: 286,
+        text: 'لَا يُكَلِّفُ اللَّهُ نَفْسًا إِلَّا وُسْعَهَا ۚ لَهَا مَا كَسَبَتْ وَعَلَيْهَا مَا اكْتَسَبَتْ ۗ رَبَّنَا لَا تُؤَاخِذْنَا إِن نَّسِينَا أَوْ أَخْطَأْنَا ۚ رَبَّنَا وَلَا تَحْمِلْ عَلَيْنَا إِصْرًا كَمَا حَمَلْتَهُ عَلَى الَّذِينَ مِن قَبْلِنَا ۚ رَبَّنَا وَلَا تُحَمِّلْنَا مَا لَا طَاقَةَ لَنَا بِهِ ۖ وَاعْفُ عَنَّا وَاغْفِرْ لَنَا وَارْحَمْنَا ۚ أَنتَ مَوْلَانَا فَانصُرْنَا عَلَى الْقَوْمِ الْكَافِرِينَ',
+      },
+    ],
   },
   {
     id: 'rq-ikhlas',
@@ -71,6 +102,12 @@ export const RUQYAH_ITEMS: RuqyahItem[] = [
     ayahFrom: 1,
     ayahTo: 4,
     ayahRangeLabel: 'الآيات ١–٤',
+    ayahs: [
+      { numberInSurah: 1, text: 'قُلْ هُوَ اللَّهُ أَحَدٌ' },
+      { numberInSurah: 2, text: 'اللَّهُ الصَّمَدُ' },
+      { numberInSurah: 3, text: 'لَمْ يَلِدْ وَلَمْ يُولَدْ' },
+      { numberInSurah: 4, text: 'وَلَمْ يَكُن لَّهُ كُفُوًا أَحَدٌ' },
+    ],
   },
   {
     id: 'rq-falaq',
@@ -84,6 +121,13 @@ export const RUQYAH_ITEMS: RuqyahItem[] = [
     ayahFrom: 1,
     ayahTo: 5,
     ayahRangeLabel: 'الآيات ١–٥',
+    ayahs: [
+      { numberInSurah: 1, text: 'قُلْ أَعُوذُ بِرَبِّ الْفَلَقِ' },
+      { numberInSurah: 2, text: 'مِن شَرِّ مَا خَلَقَ' },
+      { numberInSurah: 3, text: 'وَمِن شَرِّ غَاسِقٍ إِذَا وَقَبَ' },
+      { numberInSurah: 4, text: 'وَمِن شَرِّ النَّفَّاثَاتِ فِي الْعُقَدِ' },
+      { numberInSurah: 5, text: 'وَمِن شَرِّ حَاسِدٍ إِذَا حَسَدَ' },
+    ],
   },
   {
     id: 'rq-nas',
@@ -97,6 +141,14 @@ export const RUQYAH_ITEMS: RuqyahItem[] = [
     ayahFrom: 1,
     ayahTo: 6,
     ayahRangeLabel: 'الآيات ١–٦',
+    ayahs: [
+      { numberInSurah: 1, text: 'قُلْ أَعُوذُ بِرَبِّ النَّاسِ' },
+      { numberInSurah: 2, text: 'مَلِكِ النَّاسِ' },
+      { numberInSurah: 3, text: 'إِلَٰهِ النَّاسِ' },
+      { numberInSurah: 4, text: 'مِن شَرِّ الْوَسْوَاسِ الْخَنَّاسِ' },
+      { numberInSurah: 5, text: 'الَّذِي يُوَسْوِسُ فِي صُدُورِ النَّاسِ' },
+      { numberInSurah: 6, text: 'مِنَ الْجِنَّةِ وَالنَّاسِ' },
+    ],
   },
   {
     id: 'rq-p1',

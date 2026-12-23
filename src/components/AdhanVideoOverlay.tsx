@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   Play,
@@ -7,20 +8,28 @@ import {
   VolumeX,
   RotateCcw,
   Sparkles,
-  Copy,
+  Download,
   Check,
   SkipForward,
   WifiOff,
 } from 'lucide-react';
+import { saveCardAsImage } from '../utils/saveCardImage';
 import type { NotificationSettings } from '../types';
-import { ADHAN_VOICES } from '../data/adhanVoices';
+import { ADHAN_VOICES, IQAMAH_AUDIO_URL, POST_ADHAN_DUA_AUDIO_URL } from '../data/adhanVoices';
 import {
-  playGentleChime,
-  playOfflineAdhanTone,
-  setOfflineAdhanVolume,
-  stopOfflineAdhanTone,
   unlockAudioEngine,
 } from '../utils/sound';
+import {
+  YA_STOP_AUDIO_EVENT,
+  getCachedAudioObjectUrl,
+  isAudioCachedOffline,
+  saveAudioOffline,
+  speakArabicMale,
+  stopAllAppAudio,
+  toAudioProxyUrl,
+} from '../utils/audioSpeech';
+
+const ADHAN_CACHE_NAME = 'yaqeen-adhan-audio-v2';
 
 const ADHAN_SCENES = [
   '/src/assets/images/bg_mosque_grand_1797926591526.jpg',
@@ -66,6 +75,16 @@ const POST_ADHAN_DUA_LINES = [
   'إِنَّكَ لَا تُخْلِفُ الْمِيعَادَ',
 ];
 
+const IQAMAH_PHRASES = [
+  'اللَّهُ أَكْبَرُ ، اللَّهُ أَكْبَرُ',
+  'أَشْهَدُ أَنْ لَا إِلَٰهَ إِلَّا اللَّهُ',
+  'أَشْهَدُ أَنَّ مُحَمَّدًا رَسُولُ اللَّهِ',
+  'حَيَّ عَلَى الصَّلَاةِ ، حَيَّ عَلَى الْفَلَاحِ',
+  'قَدْ قَامَتِ الصَّلَاةُ ، قَدْ قَامَتِ الصَّلَاةُ',
+  'اللَّهُ أَكْبَرُ ، اللَّهُ أَكْبَرُ',
+  'لَا إِلَٰهَ إِلَّا اللَّهُ',
+];
+
 const FULL_DUA_TEXT =
   'اللَّهُمَّ رَبَّ هَٰذِهِ الدَّعْوَةِ التَّامَّةِ، وَالصَّلَاةِ الْقَائِمَةِ، آتِ مُحَمَّدًا الْوَسِيلَةَ وَالْفَضِيلَةَ، وَابْعَثْهُ مَقَامًا مَحْمُودًا الَّذِي وَعَدْتَهُ، إِنَّكَ لَا تُخْلِفُ الْمِيعَادَ.';
 
@@ -107,35 +126,84 @@ export function AdhanVideoOverlay({
 }: AdhanVideoOverlayProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
-  const [phase, setPhase] = useState<'adhan' | 'dua'>(initialPhase);
+  const activeBlobUrlRef = useRef<string | null>(null);
+  const duaUsingAudioRef = useRef(false);
+  const duaAttemptRef = useRef(0);
+  const adhanChainRef = useRef<string[]>([]);
+  const [phase, setPhase] = useState<'adhan' | 'iqamah' | 'dua'>(initialPhase);
   const [sceneIdx, setSceneIdx] = useState(0);
   const [phraseIdx, setPhraseIdx] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
-  const [isOfflineTone, setIsOfflineTone] = useState(false);
+  const [streamAttempt, setStreamAttempt] = useState(0);
+  const [audioErrorMsg, setAudioErrorMsg] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [progress, setProgress] = useState(0);
   const [copied, setCopied] = useState(false);
   const [duaSpeaking, setDuaSpeaking] = useState(false);
+  const [isVoiceCached, setIsVoiceCached] = useState(false);
+  const [cachingVoice, setCachingVoice] = useState(false);
 
   const selectedVoice = useMemo(
     () => ADHAN_VOICES.find((v) => v.id === voiceId) ?? ADHAN_VOICES[0],
     [voiceId]
   );
 
-  const activePhrases = phase === 'dua'
-    ? POST_ADHAN_DUA_LINES
-    : isFajr || selectedVoice.isFajr
-    ? ADHAN_PHRASES_FAJR
-    : ADHAN_PHRASES_REGULAR;
+  // Check if selected muezzin audio is cached for offline playback
+  useEffect(() => {
+    let cancelled = false;
+    void isAudioCachedOffline(ADHAN_CACHE_NAME, selectedVoice.url).then((ok) => {
+      if (!cancelled) setIsVoiceCached(ok);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedVoice.url]);
+
+  // Listen to global audio stop events so no two sources overlap
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source === 'adhan') return;
+      stopAllAudio();
+      setIsPlaying(false);
+    };
+    window.addEventListener(YA_STOP_AUDIO_EVENT, handler);
+    return () => window.removeEventListener(YA_STOP_AUDIO_EVENT, handler);
+  }, []);
+
+  const handleSaveMuezzinOffline = async () => {
+    setCachingVoice(true);
+    const [ok] = await Promise.all([
+      saveAudioOffline(ADHAN_CACHE_NAME, selectedVoice.url),
+      saveAudioOffline(ADHAN_CACHE_NAME, IQAMAH_AUDIO_URL),
+      saveAudioOffline(ADHAN_CACHE_NAME, POST_ADHAN_DUA_AUDIO_URL),
+    ]);
+    setIsVoiceCached(ok);
+    setCachingVoice(false);
+  };
+
+  const activePhrases =
+    phase === 'dua'
+      ? POST_ADHAN_DUA_LINES
+      : phase === 'iqamah'
+      ? IQAMAH_PHRASES
+      : isFajr || selectedVoice.isFajr
+      ? ADHAN_PHRASES_FAJR
+      : ADHAN_PHRASES_REGULAR;
 
   const activeScenes = phase === 'dua' ? DUA_SCENES : ADHAN_SCENES;
 
   // Keep MediaSession updated so Android/iOS lock screen displays Adhan card & controls
-  const updateMediaSession = (currentPhase: 'adhan' | 'dua', playing: boolean) => {
+  const updateMediaSession = (currentPhase: 'adhan' | 'iqamah' | 'dua', playing: boolean) => {
     try {
       if (!('mediaSession' in navigator)) return;
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: currentPhase === 'dua' ? 'دعاء ما بعد الأذان' : label,
+        title:
+          currentPhase === 'dua'
+            ? 'دعاء ما بعد الأذان'
+            : currentPhase === 'iqamah'
+            ? 'إقامة الصلاة'
+            : label,
         artist: `${selectedVoice.title} · يقين`,
         album: 'أذان الصلاة المرئي والصوتي',
         artwork: [
@@ -146,6 +214,7 @@ export function AdhanVideoOverlay({
       navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
       navigator.mediaSession.setActionHandler('play', () => {
         if (currentPhase === 'adhan') startAdhanPlayback(voiceId);
+        else if (currentPhase === 'iqamah') startIqamahPlayback(0);
         else startDuaNarration();
       });
       navigator.mediaSession.setActionHandler('pause', () => {
@@ -161,12 +230,27 @@ export function AdhanVideoOverlay({
     }
   };
 
+  const revokeActiveBlob = () => {
+    if (activeBlobUrlRef.current) {
+      try {
+        URL.revokeObjectURL(activeBlobUrlRef.current);
+      } catch {
+        // ignore
+      }
+      activeBlobUrlRef.current = null;
+    }
+  };
+
   const stopAllAudio = () => {
+    duaUsingAudioRef.current = false;
     if (audioRef.current) {
       audioRef.current.pause();
-      audioRef.current.currentTime = 0;
+      try {
+        audioRef.current.currentTime = 0;
+      } catch {
+        // ignore
+      }
     }
-    stopOfflineAdhanTone();
     try {
       window.speechSynthesis?.cancel();
     } catch {
@@ -175,85 +259,234 @@ export function AdhanVideoOverlay({
     setDuaSpeaking(false);
   };
 
-  const startDuaNarration = () => {
+  const buildUrlChain = (urls: string[]): string[] => {
+    const out: string[] = [];
+    for (const u of urls) {
+      if (!u) continue;
+      if (!out.includes(u)) out.push(u);
+      const proxied = toAudioProxyUrl(u);
+      if (!out.includes(proxied)) out.push(proxied);
+    }
+    return out;
+  };
+
+  const startDuaSpeechFallback = () => {
+    duaUsingAudioRef.current = false;
+    if (muted) {
+      setDuaSpeaking(false);
+      return;
+    }
+    const utter = speakArabicMale(FULL_DUA_TEXT, {
+      rate: 0.85,
+      pitch: 0.86,
+      volume: Math.max(0.1, Math.min(1, volume)),
+      onStart: () => setDuaSpeaking(true),
+      onEnd: () => {
+        setDuaSpeaking(false);
+        setProgress(100);
+        setPhraseIdx(POST_ADHAN_DUA_LINES.length - 1);
+      },
+      onError: () => setDuaSpeaking(false),
+      onBoundary: (charIdx) => {
+        const ratio = Math.min(1, Math.max(0, charIdx / Math.max(1, FULL_DUA_TEXT.length)));
+        setProgress(Math.round(ratio * 100));
+        setPhraseIdx(Math.min(POST_ADHAN_DUA_LINES.length - 1, Math.floor(ratio * POST_ADHAN_DUA_LINES.length)));
+      },
+    });
+    if (!utter) {
+      setDuaSpeaking(false);
+    }
+  };
+
+  const startDuaNarration = (attemptIdx = 0) => {
+    stopAllAppAudio('adhan');
     stopAllAudio();
     setPhase('dua');
-    setSceneIdx(0);
-    setPhraseIdx(0);
-    setProgress(0);
-    setIsOfflineTone(false);
+    if (attemptIdx === 0) {
+      setSceneIdx(0);
+      setPhraseIdx(0);
+      setProgress(0);
+    }
+    setAudioErrorMsg(null);
     setIsPlaying(true);
+    duaAttemptRef.current = attemptIdx;
     updateMediaSession('dua', true);
-    if (!muted) {
-      playGentleChime(volume * 0.8);
-      try {
-        if ('speechSynthesis' in window) {
-          const utter = new SpeechSynthesisUtterance(FULL_DUA_TEXT);
-          utter.lang = 'ar-SA';
-          utter.rate = 0.86;
-          utter.pitch = 0.96;
-          utter.volume = Math.max(0.05, Math.min(1, volume));
-          utter.onstart = () => setDuaSpeaking(true);
-          utter.onend = () => {
-            setDuaSpeaking(false);
-            setProgress(100);
-          };
-          utter.onerror = () => setDuaSpeaking(false);
-          window.speechSynthesis.speak(utter);
+
+    const audio = audioRef.current;
+    if (!audio || muted) {
+      setDuaSpeaking(false);
+      return;
+    }
+
+    const duaChain = buildUrlChain([POST_ADHAN_DUA_AUDIO_URL]);
+    const playFromSrc = (src: string, isBlob = false) => {
+      if (isBlob) {
+        revokeActiveBlob();
+        activeBlobUrlRef.current = src;
+      }
+      duaUsingAudioRef.current = true;
+      audio.src = src;
+      audio.volume = Math.max(0, Math.min(1, volume));
+      audio.load();
+      audio
+        .play()
+        .then(() => {
+          setDuaSpeaking(true);
+          setIsPlaying(true);
+        })
+        .catch((err) => {
+          if (err?.name === 'AbortError') return;
+          if (!isBlob && attemptIdx + 1 < duaChain.length) {
+            startDuaNarration(attemptIdx + 1);
+          } else {
+            startDuaSpeechFallback();
+          }
+        });
+    };
+
+    if (attemptIdx === 0) {
+      void getCachedAudioObjectUrl(ADHAN_CACHE_NAME, POST_ADHAN_DUA_AUDIO_URL).then((blobUrl) => {
+        if (blobUrl) {
+          playFromSrc(blobUrl, true);
+        } else {
+          playFromSrc(duaChain[0]);
         }
-      } catch {
-        // ignore if speech synthesis is unavailable
+      });
+    } else {
+      const candidate = duaChain[attemptIdx];
+      if (candidate) {
+        playFromSrc(candidate);
+      } else {
+        startDuaSpeechFallback();
       }
     }
   };
 
-  const startAdhanPlayback = (targetVoiceId: NotificationSettings['adhanVoiceId']) => {
+  const startIqamahPlayback = (attemptIdx = 0) => {
     unlockAudioEngine();
+    stopAllAppAudio('adhan');
     stopAllAudio();
-    setPhase('adhan');
-    setSceneIdx(0);
-    setPhraseIdx(0);
-    setProgress(0);
-    const chosen = ADHAN_VOICES.find((v) => v.id === targetVoiceId) ?? ADHAN_VOICES[0];
-    const effectiveVol = muted ? 0 : volume;
-
-    const triggerFallback = () => {
-      setIsOfflineTone(true);
-      setIsPlaying(true);
-      updateMediaSession('adhan', true);
-      playOfflineAdhanTone(targetVoiceId, effectiveVol, () => {
-        if (autoPostDua) {
-          startDuaNarration();
-        } else {
-          setIsPlaying(false);
-          setProgress(100);
-        }
-      });
-    };
-
-    if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      triggerFallback();
-      return;
+    setPhase('iqamah');
+    if (attemptIdx === 0) {
+      setSceneIdx(0);
+      setPhraseIdx(0);
+      setProgress(0);
     }
+    setAudioErrorMsg(null);
+    updateMediaSession('iqamah', true);
 
     const audio = audioRef.current;
-    if (!audio) {
-      triggerFallback();
+    if (!audio || muted) {
+      setIsPlaying(false);
       return;
     }
 
-    setIsOfflineTone(false);
-    audio.src = chosen.url;
-    audio.volume = effectiveVol;
-    audio
-      .play()
-      .then(() => {
-        setIsPlaying(true);
-        updateMediaSession('adhan', true);
-      })
-      .catch(() => {
-        triggerFallback();
+    const chain = buildUrlChain([IQAMAH_AUDIO_URL]);
+    const playFrom = (src: string, isBlob = false) => {
+      if (isBlob) {
+        revokeActiveBlob();
+        activeBlobUrlRef.current = src;
+      }
+      audio.src = src;
+      audio.volume = Math.max(0, Math.min(1, volume));
+      audio.load();
+      audio
+        .play()
+        .then(() => {
+          setIsPlaying(true);
+          setAudioErrorMsg(null);
+        })
+        .catch((err) => {
+          if (err?.name === 'AbortError') return;
+          if (!isBlob && attemptIdx + 1 < chain.length) {
+            startIqamahPlayback(attemptIdx + 1);
+          } else {
+            setIsPlaying(false);
+            setAudioErrorMsg('تعذّر تشغيل صوت الإقامة الآن — تأكد من الاتصال بالإنترنت.');
+          }
+        });
+    };
+
+    if (attemptIdx === 0) {
+      void getCachedAudioObjectUrl(ADHAN_CACHE_NAME, IQAMAH_AUDIO_URL).then((blobUrl) => {
+        if (blobUrl) playFrom(blobUrl, true);
+        else playFrom(chain[0]);
       });
+    } else if (chain[attemptIdx]) {
+      playFrom(chain[attemptIdx]);
+    }
+  };
+
+  const startAdhanPlayback = (
+    targetVoiceId: NotificationSettings['adhanVoiceId'],
+    attemptIdx = 0
+  ) => {
+    unlockAudioEngine();
+    stopAllAppAudio('adhan');
+    stopAllAudio();
+    setPhase('adhan');
+    if (attemptIdx === 0) {
+      setSceneIdx(0);
+      setPhraseIdx(0);
+      setProgress(0);
+    }
+    setAudioErrorMsg(null);
+    setStreamAttempt(attemptIdx);
+    const chosen = ADHAN_VOICES.find((v) => v.id === targetVoiceId) ?? ADHAN_VOICES[0];
+    const chain = buildUrlChain([chosen.url, ...(chosen.fallbackUrls ?? [])]);
+    adhanChainRef.current = chain;
+    const effectiveVol = muted ? 0 : volume;
+
+    const audio = audioRef.current;
+    if (!audio || chain.length === 0) {
+      setIsPlaying(false);
+      setAudioErrorMsg('تعذّر تحميل صوت المؤذن الآن — تأكد من الاتصال بالإنترنت ثم اضغط تشغيل.');
+      return;
+    }
+
+    const playSrc = (src: string, isBlob = false) => {
+      if (isBlob) {
+        revokeActiveBlob();
+        activeBlobUrlRef.current = src;
+      }
+      audio.src = src;
+      audio.volume = effectiveVol;
+      audio.load();
+      audio
+        .play()
+        .then(() => {
+          setIsPlaying(true);
+          setAudioErrorMsg(null);
+          updateMediaSession('adhan', true);
+        })
+        .catch((err) => {
+          if (err?.name === 'AbortError') return;
+          if (!isBlob && attemptIdx + 1 < chain.length) {
+            startAdhanPlayback(targetVoiceId, attemptIdx + 1);
+          } else {
+            setIsPlaying(false);
+            setAudioErrorMsg('اضغط زر التشغيل بالأسفل لسماع صوت المؤذن الحقيقي (تأكد من الاتصال بالإنترنت لأول مرة).');
+          }
+        });
+    };
+
+    if (attemptIdx === 0) {
+      void getCachedAudioObjectUrl(ADHAN_CACHE_NAME, chosen.url).then((blobUrl) => {
+        if (blobUrl) {
+          playSrc(blobUrl, true);
+        } else {
+          playSrc(chain[0]);
+        }
+      });
+    } else {
+      const currentUrl = chain[attemptIdx];
+      if (!currentUrl) {
+        setIsPlaying(false);
+        setAudioErrorMsg('تعذّر تحميل صوت المؤذن الآن — تأكد من الاتصال بالإنترنت ثم اضغط تشغيل.');
+        return;
+      }
+      playSrc(currentUrl);
+    }
   };
 
   // Start video playback whenever opened or initialPhase changes
@@ -291,6 +524,7 @@ export function AdhanVideoOverlay({
 
     return () => {
       stopAllAudio();
+      revokeActiveBlob();
       if (wakeLockRef.current) {
         wakeLockRef.current.release().catch(() => undefined);
         wakeLockRef.current = null;
@@ -299,11 +533,10 @@ export function AdhanVideoOverlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialPhase, label]);
 
-  // Sync live volume slider changes to audio & offline synth
+  // Sync live volume slider changes to real audio element
   useEffect(() => {
     const effectiveVol = muted ? 0 : volume;
     if (audioRef.current) audioRef.current.volume = effectiveVol;
-    setOfflineAdhanVolume(effectiveVol);
   }, [volume, muted]);
 
   // Rotate cinematic video background scenes smoothly every 6.5s
@@ -315,14 +548,14 @@ export function AdhanVideoOverlay({
     return () => window.clearInterval(t);
   }, [isOpen, activeScenes.length]);
 
-  // Smoothly advance captions during offline tone or Dua narration
+  // Smoothly advance captions during Dua narration ONLY when MP3 audio isn't driving timeupdate
   useEffect(() => {
-    if (!isOpen || !isPlaying) return;
-    if (phase === 'adhan' && !isOfflineTone) return; // driven by audio timeupdate when online
-    const stepMs = phase === 'dua' ? 3800 : 2800;
+    if (!isOpen || !isPlaying || phase !== 'dua' || duaUsingAudioRef.current) return;
+    const stepMs = 3800;
     const startMs = Date.now();
     const totalMs = stepMs * activePhrases.length;
     const t = window.setInterval(() => {
+      if (duaUsingAudioRef.current) return;
       const elapsed = Date.now() - startMs;
       const pct = Math.min(100, (elapsed / totalMs) * 100);
       setProgress(pct);
@@ -330,7 +563,7 @@ export function AdhanVideoOverlay({
       setPhraseIdx(nextIdx);
     }, 250);
     return () => window.clearInterval(t);
-  }, [isOpen, isPlaying, phase, isOfflineTone, activePhrases.length]);
+  }, [isOpen, isPlaying, phase, activePhrases.length]);
 
   if (!isOpen) return null;
 
@@ -342,17 +575,6 @@ export function AdhanVideoOverlay({
         updateMediaSession('dua', false);
       } else {
         startDuaNarration();
-      }
-      return;
-    }
-
-    if (isOfflineTone) {
-      if (isPlaying) {
-        stopOfflineAdhanTone();
-        setIsPlaying(false);
-        updateMediaSession('adhan', false);
-      } else {
-        startAdhanPlayback(voiceId);
       }
       return;
     }
@@ -374,47 +596,67 @@ export function AdhanVideoOverlay({
     }
   };
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-label="فيديو الأذان ودعاء ما بعد الأذان"
-      className="fixed inset-0 z-[90] bg-[#040B09] text-white flex flex-col overflow-hidden select-none"
+      className="fixed inset-0 z-[110] bg-[#040B09] text-white flex flex-col overflow-hidden select-none"
     >
-      {/* Hidden Adhan Audio Element */}
+      {/* Hidden Adhan / Post-Adhan Dua Audio Element */}
       <audio
         ref={audioRef}
         preload="none"
         onTimeUpdate={() => {
           const audio = audioRef.current;
           if (!audio || !audio.duration || !Number.isFinite(audio.duration)) return;
-          const pct = Math.min(100, (audio.currentTime / audio.duration) * 100);
-          setProgress(pct);
-          const idx = Math.min(
-            activePhrases.length - 1,
-            Math.floor((audio.currentTime / audio.duration) * activePhrases.length)
-          );
-          setPhraseIdx(idx);
+          if (phase === 'dua' && !duaUsingAudioRef.current) return;
+          const ratio = Math.min(1, Math.max(0, audio.currentTime / audio.duration));
+          setProgress(ratio * 100);
+          // Weight phrase timing by phrase character length for accurate caption sync
+          const weights = activePhrases.map((p) => Math.max(10, p.length));
+          const totalW = weights.reduce((a, b) => a + b, 0);
+          let acc = 0;
+          let matchedIdx = 0;
+          for (let i = 0; i < weights.length; i++) {
+            acc += weights[i] / totalW;
+            if (ratio <= acc) {
+              matchedIdx = i;
+              break;
+            }
+            matchedIdx = i;
+          }
+          setPhraseIdx(matchedIdx);
         }}
         onEnded={() => {
-          if (autoPostDua) {
-            startDuaNarration();
+          if (phase === 'adhan' && autoPostDua) {
+            startDuaNarration(0);
           } else {
             setIsPlaying(false);
+            setDuaSpeaking(false);
             setProgress(100);
+            setPhraseIdx(activePhrases.length - 1);
           }
         }}
         onError={() => {
-          if (phase === 'adhan' && isOpen) {
-            setIsOfflineTone(true);
-            setIsPlaying(true);
-            playOfflineAdhanTone(voiceId, muted ? 0 : volume, () => {
-              if (autoPostDua) startDuaNarration();
-              else {
-                setIsPlaying(false);
-                setProgress(100);
-              }
-            });
+          if (!isOpen) return;
+          if (phase === 'dua' && duaUsingAudioRef.current) {
+            const duaChain = buildUrlChain([POST_ADHAN_DUA_AUDIO_URL]);
+            if (duaAttemptRef.current + 1 < duaChain.length) {
+              startDuaNarration(duaAttemptRef.current + 1);
+            } else {
+              startDuaSpeechFallback();
+            }
+            return;
+          }
+          if (phase === 'adhan') {
+            const chain = adhanChainRef.current;
+            if (streamAttempt + 1 < chain.length) {
+              startAdhanPlayback(voiceId, streamAttempt + 1);
+            } else {
+              setIsPlaying(false);
+              setAudioErrorMsg('تعذّر تحميل صوت المؤذن حالياً — تأكد من الاتصال بالإنترنت ثم أعد المحاولة.');
+            }
           }
         }}
       />
@@ -462,17 +704,21 @@ export function AdhanVideoOverlay({
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <span className="text-sm sm:text-base font-bold text-[#F3D895] truncate">
-                {phase === 'dua' ? 'دعاء ما بعد الأذان' : label}
+                {phase === 'dua' ? 'دعاء ما بعد الأذان' : phase === 'iqamah' ? 'إقامة الصلاة' : label}
               </span>
-              {isOfflineTone && phase === 'adhan' && (
-                <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-white/15 text-white/90">
+              {audioErrorMsg && (phase === 'adhan' || phase === 'iqamah') && (
+                <span className="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-full bg-amber-500/25 text-amber-100">
                   <WifiOff className="w-3 h-3" />
-                  بدون نت
+                  غير متاح
                 </span>
               )}
             </div>
             <p className="text-[11px] sm:text-xs text-white/75 truncate">
-              {phase === 'dua' ? 'بصوت هادئ وخشوع بعد النداء' : selectedVoice.title}
+              {phase === 'dua'
+                ? 'بصوت هادئ وخشوع بعد النداء'
+                : phase === 'iqamah'
+                ? 'الإقامة الكاملة بصوت حقيقي'
+                : selectedVoice.title}
             </p>
           </div>
         </div>
@@ -494,7 +740,13 @@ export function AdhanVideoOverlay({
       <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-6 text-center space-y-6">
         <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-black/35 border border-[#E2C27A]/45 text-[#E8C97F] text-xs font-semibold backdrop-blur-sm">
           <Sparkles className="w-3.5 h-3.5" />
-          <span>{phase === 'dua' ? 'سنة مهجورة عظيمة الأجر' : 'نداء الحق · حيّ على الصلاة'}</span>
+          <span>
+            {phase === 'dua'
+              ? 'سنة مهجورة عظيمة الأجر'
+              : phase === 'iqamah'
+              ? 'إقامة الصلاة · استووا واعتدلوا'
+              : 'نداء الحق · حيّ على الصلاة'}
+          </span>
         </div>
 
         {/* Highlighted Live Caption Line */}
@@ -509,6 +761,11 @@ export function AdhanVideoOverlay({
           {phase === 'dua' && (
             <p className="text-sm sm:text-base text-white/80 leading-relaxed max-w-2xl mx-auto">
               {FULL_DUA_TEXT}
+            </p>
+          )}
+          {audioErrorMsg && (phase === 'adhan' || phase === 'iqamah') && (
+            <p className="text-xs sm:text-sm text-amber-200 bg-black/45 border border-amber-300/35 rounded-xl px-4 py-2 max-w-md mx-auto">
+              {audioErrorMsg}
             </p>
           )}
         </div>
@@ -584,7 +841,20 @@ export function AdhanVideoOverlay({
 
             <button
               type="button"
-              onClick={startDuaNarration}
+              onClick={() => startIqamahPlayback(0)}
+              className={`px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 border ${
+                phase === 'iqamah'
+                  ? 'bg-[#14533C] border-[#66C7A3]/50 text-white'
+                  : 'bg-white/10 border-transparent hover:bg-white/20 text-white'
+              }`}
+            >
+              <Play className="w-3 h-3" />
+              <span>الإقامة</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => startDuaNarration(0)}
               className={`px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 border ${
                 phase === 'dua'
                   ? 'bg-[#14533C] border-[#66C7A3]/50 text-white'
@@ -595,18 +865,42 @@ export function AdhanVideoOverlay({
               <span>دعاء بعد الأذان</span>
             </button>
 
+            {phase === 'adhan' && (
+              <button
+                type="button"
+                onClick={() => void handleSaveMuezzinOffline()}
+                disabled={cachingVoice || isVoiceCached}
+                className={`px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 border transition-colors ${
+                  isVoiceCached
+                    ? 'bg-emerald-500/25 border-emerald-400/50 text-emerald-100'
+                    : 'bg-white/10 border-white/15 hover:bg-white/20 text-white'
+                }`}
+                title="حفظ صوت هذا المؤذن ليعمل بدون إنترنت"
+              >
+                {isVoiceCached ? <Check className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
+                <span>{isVoiceCached ? 'محفوظ بدون نت' : cachingVoice ? 'جارٍ الحفظ...' : 'حفظ بدون نت'}</span>
+              </button>
+            )}
+
             {phase === 'dua' && (
               <button
                 type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(FULL_DUA_TEXT).catch(() => undefined);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1600);
+                onClick={async () => {
+                  const ok = await saveCardAsImage({
+                    title: 'دعاء ما بعد الأذان',
+                    text: FULL_DUA_TEXT,
+                    source: 'رواه البخاري',
+                    filename: 'dua-after-adhan',
+                  });
+                  if (ok) {
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1600);
+                  }
                 }}
                 className="p-2 rounded-xl bg-white/10 hover:bg-white/20"
-                title="نسخ الدعاء"
+                title="حفظ الدعاء كصورة بشعار يقين"
               >
-                {copied ? <Check className="w-4 h-4 text-[#66C7A3]" /> : <Copy className="w-4 h-4" />}
+                {copied ? <Check className="w-4 h-4 text-[#66C7A3]" /> : <Download className="w-4 h-4" />}
               </button>
             )}
           </div>
@@ -641,6 +935,7 @@ export function AdhanVideoOverlay({
           عند قفل الهاتف أو إغلاق التطبيق يظهر إشعار الصلاة في الخلفية، وبمجرد الضغط عليه يفتح لك هذا الفيديو فوراً مع المؤذن الذي اخترته.
         </p>
       </footer>
-    </div>
+    </div>,
+    document.body
   );
 }

@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronRight, ChevronLeft, CalendarDays, Sparkles, BookOpen, Star, X } from 'lucide-react';
 import type { CalendarSubTab } from '../types';
 import {
@@ -20,6 +21,7 @@ interface CalendarImamsViewProps {
   onChangeHijriOffset: (offset: number) => void;
   activeTab: CalendarSubTab;
   onChangeTab: (tab: CalendarSubTab) => void;
+  onOpenOccasions?: () => void;
 }
 
 const WEEKDAY_HEADERS = ['السبت', 'الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة'];
@@ -30,11 +32,21 @@ export function CalendarImamsView({
   onChangeHijriOffset,
   activeTab,
   onChangeTab,
+  onOpenOccasions,
 }: CalendarImamsViewProps) {
   const [viewYear, setViewYear] = useState(now.getFullYear());
   const [viewMonth, setViewMonth] = useState(now.getMonth());
   const [selectedDate, setSelectedDate] = useState<Date>(now);
   const [readerBook, setReaderBook] = useState<{ imam: ImamProfile; book: ImamBook } | null>(null);
+
+  useEffect(() => {
+    if (!readerBook) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [readerBook]);
 
   const cells = buildMonthlyCalendar(viewYear, viewMonth, now, hijriOffset);
   const selectedHijri = gregorianToHijri(selectedDate, hijriOffset);
@@ -347,43 +359,64 @@ export function CalendarImamsView({
             </div>
           </section>
 
-          {/* Islamic Occasions List */}
-          <section>
-            <h2 className="text-xl font-semibold text-[#181A18] dark:text-[#F2EFE9] mb-4">
-              المناسبات الإسلامية القادمة
-            </h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {occasions.map((occ) => (
-                <article
-                  key={occ.id}
-                  className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 flex flex-col justify-between"
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-3 text-xs">
-                      <span className="text-[#9A7B3E] dark:text-[#E2C27A] font-medium">
-                        {occasionTypeLabel[occ.type]} · {occ.hijriLabel}
-                      </span>
-                      <span className="font-semibold text-[#14533C] dark:text-[#66C7A3] tabular-nums">
-                        {occ.daysUntil === 0 ? 'اليوم' : `بعد ${occ.daysUntil} يوم`}
-                      </span>
-                    </div>
-                    <h3 className="mt-2 text-lg font-semibold text-[#181A18] dark:text-[#F2EFE9]">
-                      {occ.title}
-                    </h3>
-                    <p className="mt-1 text-xs text-[#6B6E68] dark:text-[#9CA5A0]">
-                      يوافق تقريباً: {formatGregorianAr(occ.gregorianDate)}
-                    </p>
-                    <p className="mt-3 text-sm text-[#575A55] dark:text-[#B4B9B3] leading-relaxed">
-                      {occ.description}
-                    </p>
-                  </div>
-                  <div className="mt-4 pt-3 border-t border-[#181A18]/8 dark:border-white/8 text-xs text-[#14533C] dark:text-[#66C7A3]">
-                    <span className="font-semibold">من السنن المستحبة: </span>
-                    {occ.sunnahAction}
-                  </div>
-                </article>
-              ))}
+          {/* Islamic Occasions Standalone Redirect Banner with Live D:H:M:S */}
+          <section className="rounded-2xl bg-gradient-to-l from-[#0E3B2B] via-[#14533C] to-[#1A4E3C] text-white border border-[#E2C27A]/40 p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-xs font-semibold text-[#F6DF9F]">قسم مستقل ومنفصل</p>
+              <h2 className="text-xl font-bold">المناسبات الإسلامية القادمة باليوم والساعة والدقيقة والثانية</h2>
+              <p className="text-xs sm:text-sm text-white/80">
+                فصلنا المناسبات الإسلامية بالكامل في قسم مستقل يعرض العد التنازلي الحي لكل مناسبة مع ضبط فرق الرؤية الشرعية.
+              </p>
             </div>
+            <div className="flex items-center gap-3 shrink-0">
+              {onOpenOccasions && (
+                <button
+                  type="button"
+                  onClick={onOpenOccasions}
+                  className="px-5 py-3 rounded-xl bg-[#E2C27A] text-[#111A16] font-bold text-sm hover:bg-[#f0d89d] transition-colors whitespace-nowrap"
+                >
+                  فتح المناسبات القادمة
+                </button>
+              )}
+            </div>
+          </section>
+
+          {/* Compact live table of upcoming occasions */}
+          <section className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 overflow-x-auto">
+            <table className="w-full text-right text-xs sm:text-sm min-w-[560px]">
+              <thead className="bg-[#F8F6F1] dark:bg-[#0D1412] text-[#575A55] dark:text-[#B4B9B3] border-b border-[#181A18]/10 dark:border-white/10">
+                <tr>
+                  <th className="py-3 px-4 font-semibold">المناسبة</th>
+                  <th className="py-3 px-4 font-semibold">التاريخ الهجري</th>
+                  <th className="py-3 px-4 font-semibold text-center">المتبقي (يوم : ساعة : دقيقة : ثانية)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#181A18]/8 dark:divide-white/8">
+                {occasions.map((occ) => {
+                  const diffMs = Math.max(0, occ.gregorianDate.getTime() - now.getTime());
+                  const totalS = Math.floor(diffMs / 1000);
+                  const d = Math.floor(totalS / 86400);
+                  const h = Math.floor((totalS % 86400) / 3600);
+                  const m = Math.floor((totalS % 3600) / 60);
+                  const s = totalS % 60;
+                  const p2 = (n: number) => String(n).padStart(2, '0');
+                  return (
+                    <tr key={occ.id} className="hover:bg-[#F8F6F1]/60 dark:hover:bg-white/5">
+                      <td className="py-3 px-4 font-semibold text-[#14533C] dark:text-[#66C7A3]">
+                        {occ.title}
+                        <span className="block text-[11px] font-normal text-[#6B6E68] dark:text-[#9CA5A0]">
+                          {occasionTypeLabel[occ.type]}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-[#575A55] dark:text-[#B4B9B3]">{occ.hijriLabel}</td>
+                      <td className="py-3 px-4 text-center font-mono font-bold tabular-nums text-[#9A7B3E] dark:text-[#E2C27A]" dir="ltr">
+                        {d}ي : {p2(h)}س : {p2(m)}د : {p2(s)}ث
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </section>
         </div>
       )}
@@ -538,10 +571,16 @@ export function CalendarImamsView({
         </section>
       )}
 
-      {/* Interactive Book Reader Modal for the Four Imams */}
-      {readerBook && (
-        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
-          <div className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-3xl bg-white dark:bg-[#121A17] border border-[#181A18]/12 dark:border-white/12 p-6 sm:p-7 space-y-5 shadow-2xl">
+      {/* Interactive Book Reader Modal for the Four Imams — always fullscreen right in front of the user */}
+      {readerBook &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={readerBook.book.title}
+            className="fixed inset-0 z-[100] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <div className="w-full max-w-2xl max-h-[88vh] overflow-y-auto rounded-3xl bg-white dark:bg-[#121A17] border border-[#181A18]/12 dark:border-white/12 p-6 sm:p-7 space-y-5 shadow-2xl">
             <div className="flex items-start justify-between gap-3 pb-4 border-b border-[#181A18]/10 dark:border-white/10">
               <div>
                 <p className="text-xs font-medium text-[#9A7B3E] dark:text-[#E2C27A]">
@@ -620,9 +659,10 @@ export function CalendarImamsView({
                 إغلاق القارئ
               </button>
             </div>
-          </div>
-        </div>
-      )}
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

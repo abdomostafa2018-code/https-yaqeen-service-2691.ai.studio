@@ -40,7 +40,10 @@ export const RADIO_STATIONS: RadioStation[] = [
     country: 'تحصين',
     name: 'إذاعة الرقية الشرعية والأذكار',
     subtitle: 'بث مستمر لآيات الرقية الشرعية والسكينة على مدار اليوم.',
-    streams: ['https://qurango.net/radio/roqiah'],
+    streams: [
+      'https://qurango.net/radio/roqiah',
+      'https://backup.qurango.net/radio/roqiah',
+    ],
     accentBg: 'from-[#13262E] to-[#1D4A59]',
   },
   {
@@ -48,16 +51,44 @@ export const RADIO_STATIONS: RadioStation[] = [
     country: 'تدبر',
     name: 'إذاعة التفسير وعلوم القرآن',
     subtitle: 'دروس وتفسير ميسّر لآيات القرآن الكريم على مدار اليوم.',
-    streams: ['https://qurango.net/radio/tafseer'],
+    streams: [
+      'https://qurango.net/radio/tafseer',
+      'https://backup.qurango.net/radio/tafseer',
+    ],
     accentBg: 'from-[#1F2418] to-[#3B4B28]',
   },
   {
-    id: 'adhkar-radio',
-    country: 'أذكار',
-    name: 'إذاعة أذكار الصباح والمساء والأدعية',
-    subtitle: 'بث هادئ ومتواصل للأذكار الصحيحة والأدعية المأثورة.',
-    streams: ['https://qurango.net/radio/athkar'],
+    id: 'adhkar-morning-radio',
+    country: 'أذكار الصباح',
+    name: 'إذاعة أذكار الصباح',
+    subtitle: 'بث مباشر وهادئ لأذكار الصباح الصحيحة والأدعية المأثورة.',
+    streams: [
+      'https://qurango.net/radio/athkar_sabah',
+      'https://backup.qurango.net/radio/athkar_sabah',
+    ],
     accentBg: 'from-[#1C1A29] to-[#3B355C]',
+  },
+  {
+    id: 'adhkar-evening-radio',
+    country: 'أذكار المساء',
+    name: 'إذاعة أذكار المساء',
+    subtitle: 'بث مباشر ومطمئن لأذكار المساء الصحيحة والسكينة.',
+    streams: [
+      'https://qurango.net/radio/athkar_masa',
+      'https://backup.qurango.net/radio/athkar_masa',
+    ],
+    accentBg: 'from-[#121E29] to-[#264259]',
+  },
+  {
+    id: 'eid-takbeerat-radio',
+    country: 'تكبيرات',
+    name: 'إذاعة تكبيرات العيد والتهليل',
+    subtitle: 'بث متواصل لتكبيرات العيد وأجواء الفرح الإيمانية.',
+    streams: [
+      'https://backup.qurango.net/radio/eid',
+      'https://qurango.net/radio/eid',
+    ],
+    accentBg: 'from-[#232011] to-[#56481D]',
   },
 ];
 

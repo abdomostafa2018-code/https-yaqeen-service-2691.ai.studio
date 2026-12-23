@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
+import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import * as webpush from 'web-push';
@@ -46,7 +47,39 @@ const VALID_METHODS = new Set<CalculationMethodId>([
   'isna',
 ]);
 
-const VALID_VOICES = new Set(['makkah', 'madinah', 'egypt', 'fajr-alafasy']);
+const VALID_VOICES = new Set([
+  'makkah',
+  'madinah',
+  'egypt',
+  'fajr-alafasy',
+  'qatami',
+  'hamathani',
+  'imadi',
+  'slimane',
+]);
+
+const ALLOWED_AUDIO_HOST_EXACT = new Set([
+  'everyayah.com',
+  'cdn.aladhan.com',
+  'cdn.mp3quran.net',
+  'archive.org',
+]);
+
+function isAllowedAudioHost(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (ALLOWED_AUDIO_HOST_EXACT.has(host)) return parsed;
+    if (/^server\d{1,2}\.mp3quran\.net$/.test(host)) return parsed;
+    if (/^[a-z0-9-]+\.(us|ca)\.archive\.org$/.test(host) || /^[a-z0-9-]+\.archive\.org$/.test(host)) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 function isValidPushEndpoint(endpoint: unknown): endpoint is string {
   if (typeof endpoint !== 'string' || endpoint.length > 2048) return false;
@@ -66,6 +99,20 @@ function hashEndpoint(endpoint: string): string {
   return crypto.createHash('sha256').update(endpoint).digest('hex');
 }
 
+const DATA_DIR = path.resolve(__dirname, 'data');
+const PUSH_SUBS_FILE = path.resolve(DATA_DIR, 'push-subs.json');
+const CONTACT_MESSAGES_FILE = path.resolve(DATA_DIR, 'contact-messages.json');
+
+function ensureDataDir(): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+  } catch {
+    // ignore read-only fs errors gracefully
+  }
+}
+
 interface PushPrefs {
   masterEnabled: boolean;
   soundEnabled: boolean;
@@ -81,6 +128,7 @@ interface PushPrefs {
     isha: boolean;
   };
   prayerLeadMinutes: number;
+  tenMinReminderEnabled: boolean;
   adhanVoiceId: string;
   adhanUseSpecialFajr: boolean;
   salawatEnabled: boolean;
@@ -91,6 +139,17 @@ interface PushPrefs {
   istighfarIntervalMinutes: number;
   nafahatEnabled: boolean;
   nafahatIntervalHours: number;
+  morningAdhkarEnabled: boolean;
+  morningAdhkarTime: string;
+  eveningAdhkarEnabled: boolean;
+  eveningAdhkarTime: string;
+  wirdEnabled: boolean;
+  wirdTime: string;
+  qiyamEnabled: boolean;
+  qiyamTime: string;
+  sadaqahEnabled: boolean;
+  sadaqahTime: string;
+  fridayEnabled: boolean;
 }
 
 interface StoredPushSub {
@@ -105,6 +164,60 @@ interface StoredPushSub {
 const MAX_PUSH_SUBSCRIBERS = 500;
 const pushSubscribers = new Map<string, StoredPushSub>();
 
+function loadPushSubscribersFromDisk(): void {
+  try {
+    if (!PUSH_SUBS_FILE.startsWith(DATA_DIR + path.sep) || !fs.existsSync(PUSH_SUBS_FILE)) return;
+    const raw = fs.readFileSync(PUSH_SUBS_FILE, 'utf-8');
+    const arr = JSON.parse(raw) as Array<{
+      key: string;
+      subscription: webpush.PushSubscription;
+      prefs: unknown;
+      lastSalawatMs?: number;
+      lastIstighfarMs?: number;
+      lastNafahaMs?: number;
+    }>;
+    if (!Array.isArray(arr)) return;
+    const now = Date.now();
+    for (const item of arr.slice(-MAX_PUSH_SUBSCRIBERS)) {
+      const sub = validatePushSubscription(item?.subscription);
+      if (!sub || typeof item.key !== 'string') continue;
+      pushSubscribers.set(item.key, {
+        subscription: sub,
+        prefs: sanitizePrefs(item.prefs),
+        lastSalawatMs: Number(item.lastSalawatMs) || now,
+        lastIstighfarMs: Number(item.lastIstighfarMs) || now,
+        lastNafahaMs: Number(item.lastNafahaMs) || now,
+        firedKeys: new Set<string>(),
+      });
+    }
+  } catch {
+    // ignore corrupt/missing file
+  }
+}
+
+let saveSubsTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleSavePushSubscribers(): void {
+  if (saveSubsTimer) return;
+  saveSubsTimer = setTimeout(() => {
+    saveSubsTimer = null;
+    try {
+      ensureDataDir();
+      if (!PUSH_SUBS_FILE.startsWith(DATA_DIR + path.sep)) return;
+      const serialized = Array.from(pushSubscribers.entries()).map(([key, v]) => ({
+        key,
+        subscription: v.subscription,
+        prefs: v.prefs,
+        lastSalawatMs: v.lastSalawatMs,
+        lastIstighfarMs: v.lastIstighfarMs,
+        lastNafahaMs: v.lastNafahaMs,
+      }));
+      fs.writeFileSync(PUSH_SUBS_FILE, JSON.stringify(serialized), 'utf-8');
+    } catch {
+      // ignore write errors
+    }
+  }, 500);
+}
+
 function sanitizePrefs(raw: unknown): PushPrefs {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const clampNum = (v: unknown, min: number, max: number, fallback: number) => {
@@ -117,6 +230,10 @@ function sanitizePrefs(raw: unknown): PushPrefs {
       : {};
   const methodCandidate = String(obj.methodId ?? 'egypt') as CalculationMethodId;
   const voiceCandidate = String(obj.adhanVoiceId ?? 'makkah');
+  const sanitizeTime = (v: unknown, fallback: string) => {
+    const s = typeof v === 'string' ? v.trim() : '';
+    return /^([01]\d|2[0-3]):([0-5]\d)$/.test(s) ? s : fallback;
+  };
   return {
     masterEnabled: obj.masterEnabled !== false,
     soundEnabled: obj.soundEnabled !== false,
@@ -132,6 +249,7 @@ function sanitizePrefs(raw: unknown): PushPrefs {
       isha: prayersRaw.isha !== false,
     },
     prayerLeadMinutes: clampNum(obj.prayerLeadMinutes, 0, 30, 0),
+    tenMinReminderEnabled: obj.tenMinReminderEnabled !== false,
     adhanVoiceId: VALID_VOICES.has(voiceCandidate) ? voiceCandidate : 'makkah',
     adhanUseSpecialFajr: obj.adhanUseSpecialFajr !== false,
     salawatEnabled: obj.salawatEnabled !== false,
@@ -142,6 +260,17 @@ function sanitizePrefs(raw: unknown): PushPrefs {
     istighfarIntervalMinutes: clampNum(obj.istighfarIntervalMinutes, 15, 240, 60),
     nafahatEnabled: obj.nafahatEnabled !== false,
     nafahatIntervalHours: clampNum(obj.nafahatIntervalHours, 1, 24, 5),
+    morningAdhkarEnabled: obj.morningAdhkarEnabled !== false,
+    morningAdhkarTime: sanitizeTime(obj.morningAdhkarTime, '06:30'),
+    eveningAdhkarEnabled: obj.eveningAdhkarEnabled !== false,
+    eveningAdhkarTime: sanitizeTime(obj.eveningAdhkarTime, '17:30'),
+    wirdEnabled: obj.wirdEnabled !== false,
+    wirdTime: sanitizeTime(obj.wirdTime, '21:00'),
+    qiyamEnabled: obj.qiyamEnabled === true,
+    qiyamTime: sanitizeTime(obj.qiyamTime, '03:00'),
+    sadaqahEnabled: obj.sadaqahEnabled === true,
+    sadaqahTime: sanitizeTime(obj.sadaqahTime, '10:00'),
+    fridayEnabled: obj.fridayEnabled !== false,
   };
 }
 
@@ -173,6 +302,7 @@ async function sendWebPushPayload(
     const status = (err as { statusCode?: number })?.statusCode;
     if (status === 404 || status === 410) {
       pushSubscribers.delete(subKey);
+      scheduleSavePushSubscribers();
     }
     return false;
   }
@@ -226,6 +356,7 @@ app.post('/api/push/subscribe', (req, res) => {
     lastNafahaMs: existing?.lastNafahaMs ?? now,
     firedKeys: existing?.firedKeys ?? new Set<string>(),
   });
+  scheduleSavePushSubscribers();
   res.json({ ok: true });
 });
 
@@ -233,8 +364,69 @@ app.post('/api/push/unsubscribe', (req, res) => {
   const body = req.body as { endpoint?: unknown } | undefined;
   if (typeof body?.endpoint === 'string' && isValidPushEndpoint(body.endpoint)) {
     pushSubscribers.delete(hashEndpoint(body.endpoint));
+    scheduleSavePushSubscribers();
   }
   res.json({ ok: true });
+});
+
+// Rate-limited private contact form (stores messages privately on server; never exposes owner email/phone)
+const CONTACT_RATE_WINDOW_MS = 10 * 60_000;
+const CONTACT_RATE_MAX = 5;
+const contactRateMap = new Map<string, number[]>();
+const ALLOWED_CONTACT_TOPICS = new Set(['suggestion', 'bug', 'content', 'dua', 'other']);
+
+app.post('/api/contact', (req, res) => {
+  const ipRaw = (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const prevHits = (contactRateMap.get(ipRaw) ?? []).filter((t) => now - t < CONTACT_RATE_WINDOW_MS);
+  if (prevHits.length >= CONTACT_RATE_MAX) {
+    res.status(429).json({ error: 'تم إرسال عدة رسائل مؤخراً. يرجى الانتظار قليلاً ثم المحاولة مجدداً.' });
+    return;
+  }
+
+  const body = req.body as { name?: unknown; topic?: unknown; message?: unknown } | undefined;
+  const name = typeof body?.name === 'string' ? body.name.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 80) : '';
+  const topicCandidate = typeof body?.topic === 'string' ? body.topic.trim() : 'suggestion';
+  const topic = ALLOWED_CONTACT_TOPICS.has(topicCandidate) ? topicCandidate : 'other';
+  const message = typeof body?.message === 'string' ? body.message.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, 2000) : '';
+
+  if (message.length < 5) {
+    res.status(400).json({ error: 'يرجى كتابة نص الرسالة (5 أحرف على الأقل).' });
+    return;
+  }
+
+  try {
+    ensureDataDir();
+    if (!CONTACT_MESSAGES_FILE.startsWith(DATA_DIR + path.sep)) {
+      res.status(500).json({ error: 'تعذّر حفظ الرسالة الآن.' });
+      return;
+    }
+    let list: Array<{ id: string; name: string; topic: string; message: string; createdAt: string }> = [];
+    if (fs.existsSync(CONTACT_MESSAGES_FILE)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(CONTACT_MESSAGES_FILE, 'utf-8'));
+        if (Array.isArray(parsed)) list = parsed;
+      } catch {
+        list = [];
+      }
+    }
+    if (list.length >= 1000) {
+      list = list.slice(-999);
+    }
+    list.push({
+      id: crypto.randomUUID(),
+      name: name || 'زائر',
+      topic,
+      message,
+      createdAt: new Date(now).toISOString(),
+    });
+    fs.writeFileSync(CONTACT_MESSAGES_FILE, JSON.stringify(list, null, 2), 'utf-8');
+    prevHits.push(now);
+    contactRateMap.set(ipRaw, prevHits);
+    res.json({ ok: true });
+  } catch {
+    res.status(500).json({ error: 'تعذّر حفظ الرسالة حالياً، حاول مرة أخرى لاحقاً.' });
+  }
 });
 
 app.post('/api/push/test', async (req, res) => {
@@ -319,6 +511,95 @@ app.post('/api/push/test', async (req, res) => {
     return;
   }
   res.json({ ok: true });
+});
+
+// Allowlisted HTTPS audio proxy: resolves cross-origin redirects & adds CORS + Range headers
+// so Quran recitations, Adhan MP3s, and offline caching always work reliably.
+app.get('/api/audio-proxy', async (req, res) => {
+  const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+  if (!rawUrl || rawUrl.length > 600) {
+    res.status(400).json({ error: 'Invalid audio URL' });
+    return;
+  }
+
+  let currentUrl = isAllowedAudioHost(rawUrl);
+  if (!currentUrl) {
+    res.status(403).json({ error: 'Audio host not allowed' });
+    return;
+  }
+
+  try {
+    const upstreamHeaders: Record<string, string> = {
+      'User-Agent': 'Mozilla/5.0 (compatible; YaqeenAudio/1.0)',
+      Accept: 'audio/mpeg, audio/*;q=0.9, */*;q=0.5',
+    };
+    const range = req.headers.range;
+    if (typeof range === 'string' && /^bytes=\d*-\d*$/.test(range)) {
+      upstreamHeaders.Range = range;
+    }
+
+    let upstream: Response | null = null;
+    for (let hop = 0; hop < 5; hop++) {
+      const resp = await fetch(currentUrl.toString(), {
+        method: 'GET',
+        headers: upstreamHeaders,
+        redirect: 'manual',
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers.get('location');
+        void resp.body?.cancel().catch(() => {});
+        if (!loc) {
+          res.status(502).json({ error: 'Bad redirect from audio host' });
+          return;
+        }
+        const resolved = new URL(loc, currentUrl);
+        const safeNext = isAllowedAudioHost(resolved.toString());
+        if (!safeNext) {
+          res.status(403).json({ error: 'Redirect host not allowed' });
+          return;
+        }
+        currentUrl = safeNext;
+        continue;
+      }
+      upstream = resp;
+      break;
+    }
+
+    if (!upstream || (!upstream.ok && upstream.status !== 206)) {
+      res.status(upstream?.status === 404 ? 404 : 502).json({ error: 'Upstream audio unavailable' });
+      return;
+    }
+
+    res.status(upstream.status);
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', upstream.headers.get('content-type') || 'audio/mpeg');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    const contentLength = upstream.headers.get('content-length');
+    if (contentLength) res.setHeader('Content-Length', contentLength);
+    const contentRange = upstream.headers.get('content-range');
+    if (contentRange) res.setHeader('Content-Range', contentRange);
+    res.flushHeaders?.();
+
+    if (!upstream.body) {
+      res.end();
+      return;
+    }
+    const nodeStream = Readable.fromWeb(upstream.body as unknown as import('stream/web').ReadableStream);
+    nodeStream.on('error', () => {
+      if (!res.headersSent) res.status(502).end();
+      else res.destroy();
+    });
+    req.on('close', () => {
+      nodeStream.destroy();
+    });
+    nodeStream.pipe(res);
+  } catch {
+    if (!res.headersSent) {
+      res.status(502).json({ error: 'Failed to stream audio' });
+    }
+  }
 });
 
 app.post('/api/ask-yaqeen', async (req, res) => {
@@ -423,8 +704,42 @@ async function startServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    // Prevent Vite 8's /@vite/client from opening a failing HMR WebSocket when HMR is disabled
+    app.get('/@vite/client', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function injectQuery(url) { return url; }
+export function createHotContext() {
+  const noop = () => {};
+  return { data: {}, accept: noop, acceptExports: noop, dispose: noop, prune: noop, invalidate: noop, on: noop, off: noop, send: noop };
+}
+export class ErrorOverlay extends HTMLElement {}
+`.trimStart());
     });
     app.use(vite.middlewares);
   } else {
@@ -500,6 +815,27 @@ async function startServer() {
             });
           }
         }
+
+        // Dedicated 10-minute pre-Adhan reminder alert (اقتربت الصلاة — متبقي ١٠ دقائق)
+        if (prefs.tenMinReminderEnabled && prefs.prayerLeadMinutes !== 10) {
+          let tenMinTarget = pDate.getHours() * 60 + pDate.getMinutes() - 10;
+          if (tenMinTarget < 0) tenMinTarget += 1440;
+          if (minsNow === tenMinTarget) {
+            const tenKey = `${dateKey}-${hhmm}-prayer10-${pk}`;
+            if (!entry.firedKeys.has(tenKey)) {
+              entry.firedKeys.add(tenKey);
+              void sendWebPushPayload(subKey, subscription, {
+                title: `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
+                body: `متبقي ١٠ دقائق على أذان ${PRAYER_LABELS[pk]} — استعد للصلاة والوضوء`,
+                tag: `yaqeen-prayer10-${pk}-${dateKey}`,
+                requireInteraction: false,
+                silent: !prefs.soundEnabled,
+                kind: 'general',
+                url: '/',
+              });
+            }
+          }
+        }
       }
 
       // Periodic Salawat
@@ -556,9 +892,44 @@ async function startServer() {
           url: '/',
         });
       }
+
+      // Daily Scheduled Islamic Reminders
+      const sendOnce = (keySuffix: string, title: string, body: string, kind: string, tag: string) => {
+        const dKey = `${dateKey}-${hhmm}-${keySuffix}`;
+        if (entry.firedKeys.has(dKey)) return;
+        entry.firedKeys.add(dKey);
+        void sendWebPushPayload(subKey, subscription, {
+          title,
+          body,
+          tag: `${tag}-${dateKey}`,
+          silent: !prefs.soundEnabled,
+          kind,
+          url: '/',
+        });
+      };
+
+      if (prefs.morningAdhkarEnabled && hhmm === prefs.morningAdhkarTime) {
+        sendOnce('morning-adhkar', 'أذكار الصباح', 'ابدأ يومك بحصن الله وبركته — افتح أذكار الصباح.', 'general', 'yaqeen-morning');
+      }
+      if (prefs.eveningAdhkarEnabled && hhmm === prefs.eveningAdhkarTime) {
+        sendOnce('evening-adhkar', 'أذكار المساء', 'حان وقت أذكار المساء لتحفظ بها ليلتك بإذن الله.', 'general', 'yaqeen-evening');
+      }
+      if (prefs.wirdEnabled && hhmm === prefs.wirdTime) {
+        sendOnce('wird', 'الورد اليومي من القرآن', 'لا تجعل يومك يمضي بلا تلاوة ولو آيات يسيرة.', 'nafaha', 'yaqeen-wird');
+      }
+      if (prefs.qiyamEnabled && hhmm === prefs.qiyamTime) {
+        sendOnce('qiyam', 'قيام الليل والوتر', 'الثلث الأخير من الليل وقت استجابة الدعاء والاستغفار.', 'general', 'yaqeen-qiyam');
+      }
+      if (prefs.sadaqahEnabled && hhmm === prefs.sadaqahTime) {
+        sendOnce('sadaqah', 'الصدقة والأثر الطيب', 'ما نقصت صدقة من مال — تصدق اليوم ولو بشق تمرة.', 'general', 'yaqeen-sadaqah');
+      }
+      if (prefs.fridayEnabled && cityShifted.getUTCDay() === 5 && hhmm === '10:00') {
+        sendOnce('friday', 'جمعة مباركة', 'لا تنسَ سورة الكهف والإكثار من الصلاة على النبي ﷺ.', 'salawat', 'yaqeen-friday');
+      }
     }
   };
 
+  loadPushSubscribersFromDisk();
   setInterval(checkServerPushReminders, 30_000);
 
   app.listen(PORT, '0.0.0.0', () => {

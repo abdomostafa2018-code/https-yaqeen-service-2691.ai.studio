@@ -18,7 +18,7 @@ import {
 import type { CalculationMethodId, CityInfo, NotificationSettings, PrayerKey } from '../types';
 import { CALCULATION_METHODS, CITIES, PRAYER_LABELS } from '../utils/prayerTimes';
 import { ADHAN_VOICES } from '../data/adhanVoices';
-import { playOfflineAdhanTone, stopOfflineAdhanTone, unlockAudioEngine } from '../utils/sound';
+import { unlockAudioEngine } from '../utils/sound';
 
 interface NotificationsPanelProps {
   isOpen: boolean;
@@ -115,7 +115,6 @@ export function NotificationsPanel({
 
   useEffect(() => {
     if (!isOpen) {
-      stopOfflineAdhanTone();
       if (previewAudioRef.current) {
         previewAudioRef.current.pause();
         setPreviewVoiceId(null);
@@ -131,7 +130,6 @@ export function NotificationsPanel({
 
   useEffect(() => {
     return () => {
-      stopOfflineAdhanTone();
       if (previewAudioRef.current) {
         previewAudioRef.current.pause();
         previewAudioRef.current.src = '';
@@ -145,23 +143,36 @@ export function NotificationsPanel({
     unlockAudioEngine();
     const audio = previewAudioRef.current;
     if (previewVoiceId === voiceId) {
-      stopOfflineAdhanTone();
       audio?.pause();
       setPreviewVoiceId(null);
       return;
     }
-    stopOfflineAdhanTone();
-    setPreviewVoiceId(voiceId);
-    if (audio && navigator.onLine) {
-      audio.src = url;
+    const v = ADHAN_VOICES.find((x) => x.id === voiceId);
+    const rawList = [url, ...(v?.fallbackUrls ?? [])].filter(Boolean);
+    const chain: string[] = [];
+    for (const u of rawList) {
+      if (!chain.includes(u)) chain.push(u);
+      const proxied = `/api/audio-proxy?url=${encodeURIComponent(u)}`;
+      if (!chain.includes(proxied)) chain.push(proxied);
+    }
+    if (audio) {
+      audio.dataset.chain = JSON.stringify(chain);
+      audio.dataset.idx = '0';
+      setPreviewVoiceId(voiceId);
+      audio.src = chain[0];
       audio.volume = settings.adhanVolume;
-      audio
-        .play()
-        .catch(() => {
-          playOfflineAdhanTone(voiceId, settings.adhanVolume, () => setPreviewVoiceId(null));
-        });
-    } else {
-      playOfflineAdhanTone(voiceId, settings.adhanVolume, () => setPreviewVoiceId(null));
+      audio.load();
+      audio.play().catch(() => {
+        const nextIdx = Number(audio.dataset.idx || '0') + 1;
+        if (nextIdx < chain.length) {
+          audio.dataset.idx = String(nextIdx);
+          audio.src = chain[nextIdx];
+          audio.load();
+          audio.play().catch(() => setPreviewVoiceId(null));
+        } else {
+          setPreviewVoiceId(null);
+        }
+      });
     }
   };
 
@@ -172,12 +183,23 @@ export function NotificationsPanel({
         preload="none"
         onEnded={() => setPreviewVoiceId(null)}
         onError={() => {
-          if (previewVoiceId) {
-            const vid = previewVoiceId as NotificationSettings['adhanVoiceId'];
-            playOfflineAdhanTone(vid, settings.adhanVolume, () => setPreviewVoiceId(null));
-          } else {
-            setPreviewVoiceId(null);
+          const audio = previewAudioRef.current;
+          if (audio) {
+            try {
+              const chain = JSON.parse(audio.dataset.chain || '[]') as string[];
+              const nextIdx = Number(audio.dataset.idx || '0') + 1;
+              if (nextIdx < chain.length) {
+                audio.dataset.idx = String(nextIdx);
+                audio.src = chain[nextIdx];
+                audio.load();
+                audio.play().catch(() => setPreviewVoiceId(null));
+                return;
+              }
+            } catch {
+              // ignore
+            }
           }
+          setPreviewVoiceId(null);
         }}
       />
       <div className="absolute inset-0" onClick={onClose} aria-hidden="true" />
@@ -258,9 +280,14 @@ export function NotificationsPanel({
               <section className="rounded-2xl bg-gradient-to-l from-[#0E3B2B] to-[#14533C] text-white border border-[#E2C27A]/40 p-4 space-y-2.5 shadow-sm">
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <h3 className="text-sm font-semibold text-[#F6DF9F]">
-                      إشعارات شريط الموبايل والخلفية
-                    </h3>
+                    <div className="flex items-center gap-1.5">
+                      <h3 className="text-sm font-semibold text-[#F6DF9F]">
+                        إشعارات شريط الموبايل والخلفية
+                      </h3>
+                      <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-[#E2C27A] text-[#111A16]">
+                        NEW
+                      </span>
+                    </div>
                     <p className="text-[11px] text-white/85 mt-0.5 leading-relaxed">
                       لتصلك تنبيهات الأذان و«صلِّ على محمد ﷺ» والاستغفار والنفحات على شريط الإشعارات بصوت واهتزاز حتى لو التطبيق مغلق أو الهاتف مقفل.
                     </p>
@@ -302,6 +329,9 @@ export function NotificationsPanel({
                     الإشعارات محظورة من إعدادات المتصفح. افتح إعدادات الموقع في المتصفح واسمح بالإشعارات لتظهر على الشريط.
                   </p>
                 )}
+                <p className="text-[10.5px] leading-relaxed text-white/80 bg-black/15 rounded-xl px-3 py-2 border border-white/10">
+                  مستخدمو آيفون (Safari): لتفعيل إشعارات الخلفية يجب إضافة الموقع إلى الشاشة الرئيسية أولاً (iOS 16.4 فأحدث). كما أن المتصفحات تتطلب لمسة على الإشعار لفتح فيديو الأذان والصوت الكامل عند قفل الشاشة.
+                </p>
               </section>
 
               {/* Master Adhan Auto-Play */}
@@ -330,6 +360,20 @@ export function NotificationsPanel({
                     checked={settings.adhanUseSpecialFajr}
                     onChange={(next) => onUpdate({ adhanUseSpecialFajr: next })}
                     label="تخصيص أذان الفجر"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-3 border-t border-[#181A18]/6 dark:border-white/6">
+                  <span className="text-xs text-[#4F534E] dark:text-[#B9BFBA] inline-flex items-center gap-1.5 flex-wrap">
+                    <span>تنبيه «اقتربت الصلاة — متبقي ١٠ دقائق»</span>
+                    <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-[#D4B46E] text-[#111A16]">
+                      NEW
+                    </span>
+                  </span>
+                  <ToggleSwitch
+                    checked={settings.tenMinReminderEnabled !== false}
+                    onChange={(next) => onUpdate({ tenMinReminderEnabled: next })}
+                    label="تنبيه قبل الأذان بعشر دقائق"
                   />
                 </div>
 

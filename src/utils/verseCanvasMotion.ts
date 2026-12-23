@@ -44,23 +44,23 @@ function getWordTimingWeights(word: string): { speakWeight: number; pauseAfterWe
     .trim();
 
   if (!stripped) {
-    // Verse separator ۝ or ayah number gets a clear natural breath pause
+    // Verse separator ۝ gets a modest natural breath pause (not oversized so words stay locked to audio)
     const hasAyahEnd = /[۝﴾]/.test(word);
     return {
-      speakWeight: 0.15,
-      pauseAfterWeight: hasAyahEnd ? 3.2 : 1.0,
+      speakWeight: 0.1,
+      pauseAfterWeight: hasAyahEnd ? 1.4 : 0.4,
     };
   }
 
   // Madd letters (ا و ي ى) and shaddah tend to be elongated in Quranic recitation
   const maddCount = (stripped.match(/[اويى]/g) ?? []).length;
   const shaddahCount = (word.match(/\u0651/g) ?? []).length;
-  const speakWeight = Math.max(1.15, stripped.length * 0.85 + maddCount * 0.6 + shaddahCount * 0.55);
+  const speakWeight = Math.max(1.0, stripped.length * 0.9 + maddCount * 0.45 + shaddahCount * 0.4);
 
   let pauseAfterWeight = 0;
-  if (/[ۗۚۖۛۜ]/.test(word)) pauseAfterWeight = 2.6;
-  else if (/[۝۞]/.test(word)) pauseAfterWeight = 3.2;
-  else if (/[،؛.]/.test(word)) pauseAfterWeight = 1.6;
+  if (/[ۗۚۖۛۜ]/.test(word)) pauseAfterWeight = 1.35;
+  else if (/[۝۞]/.test(word)) pauseAfterWeight = 1.4;
+  else if (/[،؛.]/.test(word)) pauseAfterWeight = 0.85;
 
   return { speakWeight, pauseAfterWeight };
 }
@@ -408,9 +408,133 @@ export function computeAyahSlotProgress(
 }
 
 const timingCache = new Map<string, AcousticTimingProfile>();
+const singleAyahCache = new Map<string, AcousticTimingProfile>();
+
+async function fetchAudioBytesWithProxy(url: string): Promise<ArrayBuffer | null> {
+  const candidates = url.startsWith('/')
+    ? [url]
+    : [url, `/api/audio-proxy?url=${encodeURIComponent(url)}`];
+  for (const candidate of candidates) {
+    try {
+      const res = await fetch(candidate, { mode: 'cors' });
+      if (res.ok) return await res.arrayBuffer();
+    } catch {
+      // try proxy fallback
+    }
+  }
+  return null;
+}
 
 /**
- * Fetches & analyzes one or more EveryAyah MP3 URLs in the background (CORS) so
+ * Decodes each ayah MP3 into its own independent AcousticTimingProfile so multi-ayah
+ * slides NEVER drift between ayahs.
+ */
+export async function fetchPerAyahAcousticProfiles(
+  urls: string[]
+): Promise<(AcousticTimingProfile | null)[]> {
+  if (urls.length === 0) return [];
+  const results: (AcousticTimingProfile | null)[] = urls.map((u) => singleAyahCache.get(u) ?? null);
+  const missing = urls.some((u) => !singleAyahCache.has(u));
+  if (!missing) return results;
+
+  let ctx: AudioContext | null = null;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return results;
+    ctx = new AudioCtx();
+
+    for (let i = 0; i < urls.length; i++) {
+      const url = urls[i];
+      if (singleAyahCache.has(url)) {
+        results[i] = singleAyahCache.get(url)!;
+        continue;
+      }
+      const ab = await fetchAudioBytesWithProxy(url);
+      if (!ab) continue;
+      try {
+        const decoded = await ctx.decodeAudioData(ab.slice(0));
+        const profile = analyzeAudioBufferTiming(decoded, [decoded.duration]);
+        singleAyahCache.set(url, profile);
+        results[i] = profile;
+      } catch {
+        // leave null
+      }
+    }
+  } catch {
+    // ignore
+  } finally {
+    ctx?.close().catch(() => undefined);
+  }
+  return results;
+}
+
+/**
+ * Splits a multi-ayah string into clean individual ayah texts without breaking on ﴿١﴾ markers.
+ */
+export function splitVerseIntoAyahTexts(text: string, expectedCount: number): string[] {
+  const safeCount = Math.max(1, expectedCount);
+  if (safeCount === 1) return [text.trim()];
+  const byMarker = text
+    .replace(/﴿[٠-٩0-9]+﴾/g, '۝')
+    .split('۝')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 1);
+  if (byMarker.length === safeCount) return byMarker;
+  return Array.from({ length: safeCount }, () => text.trim());
+}
+
+/**
+ * Computes exact normalized speech progress (0..1) inside the full wrapped text
+ * for the currently playing single ayah index using its own acoustic CDF.
+ */
+export function mapSingleAyahToGlobalProgress(opts: {
+  ayahIndex: number;
+  ayahCurrentTime: number;
+  ayahDuration: number;
+  ayahTexts: string[];
+  ayahProfile: AcousticTimingProfile | null;
+  syncOffsetSec?: number;
+}): { speechProgress: number; envelopeEnergy: number | null } {
+  const { ayahIndex, ayahCurrentTime, ayahDuration, ayahTexts, ayahProfile, syncOffsetSec = 0 } = opts;
+  const count = Math.max(1, ayahTexts.length);
+  const safeDur = Math.max(0.1, ayahDuration);
+  const localAudioNorm = Math.min(1, Math.max(0, ayahCurrentTime / safeDur));
+
+  const mappedLocal = mapAudioProgressToSpeechProgress(
+    localAudioNorm,
+    ayahProfile,
+    syncOffsetSec,
+    safeDur
+  );
+
+  if (count === 1) return mappedLocal;
+
+  // Weight each ayah slot identically to how buildTimedWrappedLines weights words + separators
+  const weights = ayahTexts.map((t) => {
+    const tokens = t.split(/\s+/).filter(Boolean);
+    return Math.max(
+      1,
+      tokens.reduce((s, wd) => {
+        const wt = getWordTimingWeights(wd);
+        return s + wt.speakWeight + wt.pauseAfterWeight;
+      }, 0)
+    );
+  });
+  const total = weights.reduce((s, w) => s + w, 0) || 1;
+  let before = 0;
+  for (let i = 0; i < Math.min(ayahIndex, count - 1); i++) before += weights[i];
+  const slot = weights[Math.min(ayahIndex, count - 1)] ?? 1;
+
+  return {
+    speechProgress: Math.min(1, Math.max(0, (before + mappedLocal.speechProgress * slot) / total)),
+    envelopeEnergy: mappedLocal.envelopeEnergy,
+  };
+}
+
+/**
+ * Fetches & analyzes one or more EveryAyah MP3 URLs in the background (CORS + proxy fallback) so
  * live preview playback locks directly to the reciter's true speech pauses & onset.
  */
 export async function fetchAcousticTimingForUrls(
@@ -431,11 +555,13 @@ export async function fetchAcousticTimingForUrls(
 
     const buffers: AudioBuffer[] = [];
     for (const url of urls) {
-      const res = await fetch(url, { mode: 'cors' });
-      if (!res.ok) return null;
-      const ab = await res.arrayBuffer();
+      const ab = await fetchAudioBytesWithProxy(url);
+      if (!ab) return null;
       const decoded = await ctx.decodeAudioData(ab.slice(0));
       buffers.push(decoded);
+      if (!singleAyahCache.has(url)) {
+        singleAyahCache.set(url, analyzeAudioBufferTiming(decoded, [decoded.duration]));
+      }
     }
 
     if (buffers.length === 0) return null;

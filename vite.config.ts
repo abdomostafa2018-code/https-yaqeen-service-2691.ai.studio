@@ -58,11 +58,25 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,jpg,jpeg,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,svg,woff2}'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
+            {
+              urlPattern: /\.(?:png|jpg|jpeg|webp|gif)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'yaqeen-images-cache',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 90,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',
@@ -120,54 +134,79 @@ export default defineConfig(() => {
               },
             },
             {
+              urlPattern: /^https:\/\/cdn\.jsdelivr\.net\/gh\/fawazahmed0\/hadith-api.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'yaqeen-sunnah-books-api',
+                expiration: {
+                  maxEntries: 200,
+                  maxAgeSeconds: 60 * 60 * 24 * 180,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
               urlPattern: /^https:\/\/everyayah\.com\/data\/.*\.mp3$/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'yaqeen-ayah-audio',
                 expiration: {
-                  maxEntries: 350,
+                  maxEntries: 400,
                   maxAgeSeconds: 60 * 60 * 24 * 90,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
                 },
-                rangeRequests: true,
               },
             },
             {
-              urlPattern: /^https:\/\/server\d+\.mp3quran\.net\/.*\.mp3$/i,
+              urlPattern: /^https:\/\/cdn\.mp3quran\.net\/audio\/.*\.mp3$/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'yaqeen-surah-audio',
                 expiration: {
-                  maxEntries: 40,
+                  maxEntries: 60,
                   maxAgeSeconds: 60 * 60 * 24 * 90,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
                 },
-                rangeRequests: true,
               },
             },
             {
-              urlPattern: /^https:\/\/www\.islamcan\.com\/audio\/adhan\/.*\.mp3$/i,
+              urlPattern: /^https:\/\/cdn\.aladhan\.com\/audio\/adhans\/.*\.mp3$/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'yaqeen-adhan-audio',
+                cacheName: 'yaqeen-adhan-audio-v2',
                 expiration: {
-                  maxEntries: 12,
+                  maxEntries: 24,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
                 },
-                rangeRequests: true,
+              },
+            },
+            {
+              urlPattern: /^\/api\/audio-proxy\?url=.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'yaqeen-proxied-audio-v1',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 90,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
               },
             },
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

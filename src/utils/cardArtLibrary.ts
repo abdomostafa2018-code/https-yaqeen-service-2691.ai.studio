@@ -50,6 +50,9 @@ export interface VideoSceneEntry {
   verseIndex?: number;
   customText?: string;
   customSource?: string;
+  surahNumber?: number;
+  ayahNumbers?: number[];
+  customAudioUrl?: string;
 }
 
 const makeGradientPreview = (p: [string, string, string], angle = 135, radialAccent?: string) =>
@@ -57,32 +60,28 @@ const makeGradientPreview = (p: [string, string, string], angle = 135, radialAcc
     ? `radial-gradient(circle at 50% 24%, ${radialAccent} 0%, transparent 56%), linear-gradient(${angle}deg, ${p[0]} 0%, ${p[1]} 100%)`
     : `linear-gradient(${angle}deg, ${p[0]} 0%, ${p[1]} 70%, ${p[2]}44 100%)`;
 
-// 14 real generated high-resolution Islamic photographs
+// Curated real high-resolution photographs: Nature (seas, mountains, gardens, valleys, rain, dawn), Ramadan, and Eid only
 const REAL_PHOTO_ITEMS: CardArtItem[] = [
-  // Quran & Nature (8)
-  { id: 'emerald-img', label: 'زمردي مزخرف', category: 'quran', style: 'photo', imgKey: 'emerald', palette: ['#0B2B20', '#164A37', '#E2C27A'], seed: 1, defaultEffect: 'gold-dust', cssPreview: '' },
-  { id: 'dawn-img', label: 'فجر المشربية', category: 'quran', style: 'photo', imgKey: 'dawn', palette: ['#182623', '#413D2F', '#E8C986'], seed: 2, defaultEffect: 'sunbeams', cssPreview: '' },
-  { id: 'desert-img', label: 'هلال الصحراء', category: 'quran', style: 'photo', imgKey: 'desert', palette: ['#1A1C26', '#4E3929', '#E9C478'], seed: 3, defaultEffect: 'stars', cssPreview: '' },
-  { id: 'rain-img', label: 'نافذة المطر', category: 'quran', style: 'photo', imgKey: 'rain', palette: ['#0F1F24', '#1F3A44', '#A8D0E6'], seed: 4, defaultEffect: 'rain', cssPreview: '' },
-  { id: 'valley-img', label: 'وادي الفجر', category: 'quran', style: 'photo', imgKey: 'valley', palette: ['#152B24', '#3E4F37', '#E6CA8A'], seed: 5, defaultEffect: 'sunbeams', cssPreview: '' },
-  { id: 'starry-img', label: 'محراب النجوم', category: 'quran', style: 'photo', imgKey: 'starry', palette: ['#091224', '#1A2B48', '#E9D6A5'], seed: 6, defaultEffect: 'stars', cssPreview: '' },
-  { id: 'sea-moon-img', label: 'بحر القمر', category: 'quran', style: 'photo', imgKey: 'seaMoonlight', palette: ['#081A22', '#103441', '#D8EBF5'], seed: 7, defaultEffect: 'stars', cssPreview: '' },
-  { id: 'olive-img', label: 'دوحة الزيتون', category: 'quran', style: 'photo', imgKey: 'oliveCourtyard', palette: ['#19251A', '#3B4830', '#EBD091'], seed: 8, defaultEffect: 'sunbeams', cssPreview: '' },
-  // Ramadan (3)
-  { id: 'ramadan-crescent-img', label: 'هلال رمضان الذهبي', category: 'ramadan', style: 'photo', imgKey: 'ramadanCrescent', palette: ['#061C1B', '#0C3230', '#F0CF7F'], seed: 9, defaultEffect: 'stars', cssPreview: '' },
-  { id: 'ramadan-fanoos-img', label: 'فانوس ومائدة السحر', category: 'ramadan', style: 'photo', imgKey: 'ramadanFanoos', palette: ['#1B120C', '#3A2312', '#F2C16E'], seed: 10, defaultEffect: 'gold-dust', cssPreview: '' },
-  { id: 'lantern-img', label: 'فانوس الليل', category: 'ramadan', style: 'photo', imgKey: 'lantern', palette: ['#131018', '#2E2219', '#F0C878'], seed: 11, defaultEffect: 'gold-dust', cssPreview: '' },
-  // Eid & Greetings (3)
-  { id: 'eid-fitr-floral-img', label: 'ياسمين عيد الفطر', category: 'eid', style: 'photo', imgKey: 'eidFitrFloral', palette: ['#14342D', '#2D5950', '#F2DFAB'], seed: 12, defaultEffect: 'sunbeams', cssPreview: '' },
-  { id: 'eid-adha-court-img', label: 'صحن الحرم ليلاً', category: 'eid', style: 'photo', imgKey: 'eidAdhaCourtyard', palette: ['#091326', '#1F2F4C', '#F2D082'], seed: 13, defaultEffect: 'stars', cssPreview: '' },
-  { id: 'mosque-img', label: 'غروب المسجد', category: 'eid', style: 'photo', imgKey: 'mosque', palette: ['#241F1B', '#544230', '#F2CA82'], seed: 14, defaultEffect: 'sunbeams', cssPreview: '' },
-  // New Natural & Festive Real Photographs (6)
+  // Nature: Seas, Mountains, Gardens, Valleys, Dawn, Rain (10)
   { id: 'mountain-dawn-img', label: 'جبال الفجر الهادئة', category: 'quran', style: 'photo', imgKey: 'mountainDawn', palette: ['#12222B', '#334C5C', '#F0CF93'], seed: 15, defaultEffect: 'sunbeams', cssPreview: '' },
   { id: 'sea-sunset-img', label: 'غروب البحر الهادئ', category: 'quran', style: 'photo', imgKey: 'seaSunset', palette: ['#1C1E2E', '#4F3A32', '#F5CB84'], seed: 16, defaultEffect: 'gold-dust', cssPreview: '' },
-  { id: 'mosque-grand-img', label: 'المسجد الكبير ومآذنه', category: 'quran', style: 'photo', imgKey: 'mosqueGrand', palette: ['#0D211B', '#234A3C', '#EBD091'], seed: 17, defaultEffect: 'sunbeams', cssPreview: '' },
+  { id: 'sea-moon-img', label: 'بحر القمر', category: 'quran', style: 'photo', imgKey: 'seaMoonlight', palette: ['#081A22', '#103441', '#D8EBF5'], seed: 7, defaultEffect: 'stars', cssPreview: '' },
   { id: 'garden-green-img', label: 'حديقة وروضة خضراء', category: 'quran', style: 'photo', imgKey: 'gardenGreen', palette: ['#132919', '#2E5934', '#E6DC9E'], seed: 18, defaultEffect: 'sunbeams', cssPreview: '' },
+  { id: 'olive-img', label: 'جنائن الزيتون', category: 'quran', style: 'photo', imgKey: 'oliveCourtyard', palette: ['#19251A', '#3B4830', '#EBD091'], seed: 8, defaultEffect: 'sunbeams', cssPreview: '' },
+  { id: 'valley-img', label: 'وادي الفجر الأخضر', category: 'quran', style: 'photo', imgKey: 'valley', palette: ['#152B24', '#3E4F37', '#E6CA8A'], seed: 5, defaultEffect: 'sunbeams', cssPreview: '' },
+  { id: 'rain-img', label: 'مطر الطبيعة', category: 'quran', style: 'photo', imgKey: 'rain', palette: ['#0F1F24', '#1F3A44', '#A8D0E6'], seed: 4, defaultEffect: 'rain', cssPreview: '' },
+  { id: 'desert-img', label: 'كثبان الصحراء والهلال', category: 'quran', style: 'photo', imgKey: 'desert', palette: ['#1A1C26', '#4E3929', '#E9C478'], seed: 3, defaultEffect: 'stars', cssPreview: '' },
+  { id: 'dawn-img', label: 'إشراقة الفجر', category: 'quran', style: 'photo', imgKey: 'dawn', palette: ['#182623', '#413D2F', '#E8C986'], seed: 2, defaultEffect: 'sunbeams', cssPreview: '' },
+  { id: 'starry-img', label: 'سماء الليل والنجوم', category: 'quran', style: 'photo', imgKey: 'starry', palette: ['#091224', '#1A2B48', '#E9D6A5'], seed: 6, defaultEffect: 'stars', cssPreview: '' },
+  // Ramadan (4)
+  { id: 'ramadan-crescent-img', label: 'هلال رمضان الذهبي', category: 'ramadan', style: 'photo', imgKey: 'ramadanCrescent', palette: ['#061C1B', '#0C3230', '#F0CF7F'], seed: 9, defaultEffect: 'stars', cssPreview: '' },
+  { id: 'ramadan-fanoos-img', label: 'فانوس ومائدة السحر', category: 'ramadan', style: 'photo', imgKey: 'ramadanFanoos', palette: ['#1B120C', '#3A2312', '#F2C16E'], seed: 10, defaultEffect: 'gold-dust', cssPreview: '' },
   { id: 'ramadan-street-img', label: 'زينة رمضان في الشوارع', category: 'ramadan', style: 'photo', imgKey: 'ramadanStreet', palette: ['#111526', '#332419', '#FAD175'], seed: 19, defaultEffect: 'gold-dust', cssPreview: '' },
-  { id: 'eid-street-img', label: 'فرحة وصلاة العيد بالشارع', category: 'eid', style: 'photo', imgKey: 'eidStreet', palette: ['#1A2923', '#3D5748', '#F5DCA0'], seed: 20, defaultEffect: 'sunbeams', cssPreview: '' },
+  { id: 'lantern-img', label: 'فانوس ليالي رمضان', category: 'ramadan', style: 'photo', imgKey: 'lantern', palette: ['#131018', '#2E2219', '#F0C878'], seed: 11, defaultEffect: 'gold-dust', cssPreview: '' },
+  // Eid & Celebrations (3)
+  { id: 'eid-fitr-floral-img', label: 'ياسمين عيد الفطر', category: 'eid', style: 'photo', imgKey: 'eidFitrFloral', palette: ['#14342D', '#2D5950', '#F2DFAB'], seed: 12, defaultEffect: 'sunbeams', cssPreview: '' },
+  { id: 'eid-adha-court-img', label: 'صحن الحرم في العيد', category: 'eid', style: 'photo', imgKey: 'eidAdhaCourtyard', palette: ['#091326', '#1F2F4C', '#F2D082'], seed: 13, defaultEffect: 'stars', cssPreview: '' },
+  { id: 'eid-street-img', label: 'فرحة وصلاة العيد', category: 'eid', style: 'photo', imgKey: 'eidStreet', palette: ['#1A2923', '#3D5748', '#F5DCA0'], seed: 20, defaultEffect: 'sunbeams', cssPreview: '' },
 ];
 
 type BasePalette = { name: string; p: [string, string, string]; isLight?: boolean; effect: VideoEffectId };
@@ -188,45 +187,28 @@ const STYLE_LABELS: Record<Exclude<CardArtStyle, 'photo'>, string> = {
   mosaic: 'فسيفساء',
 };
 
+// Natural scenery styles only for nature/quran cards (seas, mountains, dunes, starry skies)
 const QURAN_STYLES: Exclude<CardArtStyle, 'photo'>[] = [
-  'dome-sky',
-  'arch',
-  'dunes',
   'mountains',
-  'rosette',
-  'mandala',
-  'geometric',
   'waves',
-  'marble',
-  'mosaic',
-  'sunburst',
+  'dunes',
   'stars',
 ];
 
+// Ramadan themed atmospheric scenes only
 const RAMADAN_STYLES: Exclude<CardArtStyle, 'photo'>[] = [
   'crescent-sky',
   'lantern-glow',
-  'dome-sky',
-  'chandelier',
   'stars',
-  'arch',
-  'bokeh',
-  'mandala',
-  'mosaic',
-  'rosette',
+  'dome-sky',
 ];
 
+// Eid themed festive scenes only
 const EID_STYLES: Exclude<CardArtStyle, 'photo'>[] = [
   'floral-dots',
-  'chandelier',
-  'arch',
-  'mandala',
-  'rosette',
+  'lantern-glow',
   'dome-sky',
-  'bokeh',
-  'sunburst',
-  'marble',
-  'mosaic',
+  'crescent-sky',
 ];
 
 function buildCategorySet(
@@ -265,9 +247,9 @@ function buildCategorySet(
 
 export const CARD_ART_LIBRARY: CardArtItem[] = [
   ...REAL_PHOTO_ITEMS,
-  ...buildCategorySet('quran', 'quran-art', BASE_QURAN_PALETTES, QURAN_STYLES, 96, 100), // +8 photos = 104
-  ...buildCategorySet('ramadan', 'ramadan-art', BASE_RAMADAN_PALETTES, RAMADAN_STYLES, 97, 2000), // +3 photos = 100
-  ...buildCategorySet('eid', 'eid-art', BASE_EID_PALETTES, EID_STYLES, 97, 4000), // +3 photos = 100
+  ...buildCategorySet('quran', 'quran-art', BASE_QURAN_PALETTES, QURAN_STYLES, 20, 100),
+  ...buildCategorySet('ramadan', 'ramadan-art', BASE_RAMADAN_PALETTES, RAMADAN_STYLES, 16, 2000),
+  ...buildCategorySet('eid', 'eid-art', BASE_EID_PALETTES, EID_STYLES, 14, 4000),
 ];
 
 const BY_ID_MAP = new Map<string, CardArtItem>(CARD_ART_LIBRARY.map((i) => [i.id, i]));
@@ -279,53 +261,109 @@ export function getCardArtById(id: string): CardArtItem {
 // 102 ready-to-play animated video scenes (34 Quran + 34 Ramadan + 34 Eid/Greetings)
 const MOTION_CYCLE: VerseMotionStyle[] = ['karaoke', 'reveal', 'scroll', 'pulse'];
 
-const RAMADAN_LINES = [
-  { text: 'شَهْرُ رَمَضَانَ الَّذِي أُنزِلَ فِيهِ الْقُرْآنُ هُدًى لِّلنَّاسِ', source: 'رمضان كريم · سورة البقرة ١٨٥' },
-  { text: 'اللَّهُمَّ بَلِّغْنَا رَمَضَانَ وَأَعِنَّا فِيهِ عَلَى الصِّيَامِ وَالْقِيَامِ', source: 'أجواء رمضان المبارك' },
-  { text: 'اللَّهُمَّ إِنَّكَ عَفُوٌّ تُحِبُّ الْعَفْوَ فَاعْفُ عَنِّا', source: 'دعاء ليلة القدر · رواه الترمذي' },
-  { text: 'مبارك عليكم شهر رمضان الكريم، جعله الله شهر رحمةٍ ومغفرةٍ وعتقٍ من النار.', source: 'رمضان مبارك · كل عام وأنتم بخير' },
-  { text: 'وَإِذَا سَأَلَكَ عِبَادِي عَنِّي فَإِنِّي قَرِيبٌ ۖ أُجِيبُ دَعْوَةَ الدَّاعِ إِذَا دَعَانِ', source: 'سورة البقرة · ١٨٦' },
+const EID_TAKBEERAT_MP3 = 'https://archive.org/download/eid-takbeerat/EidTakbeerat.mp3';
+
+const RAMADAN_LINES: {
+  text: string;
+  source: string;
+  surahNumber?: number;
+  ayahNumbers?: number[];
+  customAudioUrl?: string;
+}[] = [
+  {
+    text: 'إِنَّا أَنزَلْنَاهُ فِي لَيْلَةِ الْقَدْرِ ۝ وَمَا أَدْرَاكَ مَا لَيْلَةُ الْقَدْرِ ۝ لَيْلَةُ الْقَدْرِ خَيْرٌ مِّنْ أَلْفِ شَهْرٍ',
+    source: 'ليلة القدر · سورة القدر ١-٣',
+    surahNumber: 97,
+    ayahNumbers: [1, 2, 3],
+  },
+  {
+    text: 'يَا أَيُّهَا الَّذِينَ آمَنُوا كُتِبَ عَلَيْكُمُ الصِّيَامُ كَمَا كُتِبَ عَلَى الَّذِينَ مِن قَبْلِكُمْ لَعَلَّكُمْ تَتَّقُونَ',
+    source: 'رمضان كريم · سورة البقرة ١٨٣',
+    surahNumber: 2,
+    ayahNumbers: [183],
+  },
+  {
+    text: 'وَمِنْهُمْ مَنْ يَقُولُ رَبَّنَا آتِنَا فِي الدُّنْيَا حَسَنَةً وَفِي الْآخِرَةِ حَسَنَةً وَقِنَا عَذَابَ النَّارِ',
+    source: 'دعاء جامع · سورة البقرة ٢٠١',
+    surahNumber: 2,
+    ayahNumbers: [201],
+  },
+  {
+    text: 'رَبَّنَا اغْفِرْ لِي وَلِوَالِدَيَّ وَلِلْمُؤْمِنِينَ يَوْمَ يَقُومُ الْحِسَابُ',
+    source: 'دعاء رمضان للوالدين · سورة إبراهيم ٤١',
+    surahNumber: 14,
+    ayahNumbers: [41],
+  },
+  {
+    text: 'وَإِذَا سَأَلَكَ عِبَادِي عَنِّي فَإِنِّي قَرِيبٌ ۖ أُجِيبُ دَعْوَةَ الدَّاعِ إِذَا دَعَانِ ۖ فَلْيَسْتَجِيبُوا لِي وَلْيُؤْمِنُوا بِي لَعَلَّهُمْ يَرْشُدُونَ',
+    source: 'آية الدعاء · سورة البقرة ١٨٦',
+    surahNumber: 2,
+    ayahNumbers: [186],
+  },
 ];
 
-const EID_LINES = [
-  { text: 'تقبّل الله منّا ومنكم صالح الأعمال، وكل عامٍ وأنتم بألف خير وسلام.', source: 'عيد فطرٍ مبارك وسعيد' },
-  { text: 'عيد أضحى مبارك، أعاده الله عليكم وعلى أحبابكم بالخير والبركة والطاعات.', source: 'عيد الأضحى المبارك' },
-  { text: 'جمعةٌ مباركةٌ طيّبة، نوّر الله قلوبكم بسورة الكهف واستجاب دعاءكم.', source: 'يوم الجمعة المبارك' },
-  { text: 'اللَّهُ أَكْبَرُ اللَّهُ أَكْبَرُ لَا إِلَٰهَ إِلَّا اللَّهُ، وَلِلَّهِ الْحَمْدُ.', source: 'تكبيرات العيد المبارك' },
+const EID_LINES: {
+  text: string;
+  source: string;
+  surahNumber?: number;
+  ayahNumbers?: number[];
+  customAudioUrl?: string;
+}[] = [
+  {
+    text: 'اللَّهُ أَكْبَرُ اللَّهُ أَكْبَرُ لَا إِلَٰهَ إِلَّا اللَّهُ، وَاللَّهُ أَكْبَرُ اللَّهُ أَكْبَرُ وَلِلَّهِ الْحَمْدُ.',
+    source: 'تكبيرات العيد المبارك',
+    customAudioUrl: EID_TAKBEERAT_MP3,
+  },
+  {
+    text: 'إِذْ أَوَى الْفِتْيَةُ إِلَى الْكَهْفِ فَقَالُوا رَبَّنَا آتِنَا مِنْ لَدُنْكَ رَحْمَةً وَهَيِّئْ لَنَا مِنْ أَمْرِنَا رَشَدًا',
+    source: 'جمعة مباركة · سورة الكهف ١٠',
+    surahNumber: 18,
+    ayahNumbers: [10],
+  },
+  {
+    text: 'اللَّهُ أَكْبَرُ كَبِيرًا وَالْحَمْدُ لِلَّهِ كَثِيرًا وَسُبْحَانَ اللَّهِ بُكْرَةً وَأَصِيلًا.',
+    source: 'عيد فطر وأضحى مبارك · التكبيرات',
+    customAudioUrl: EID_TAKBEERAT_MP3,
+  },
+  {
+    text: 'رَبَّنَا لَا تُزِغْ قُلُوبَنَا بَعْدَ إِذْ هَدَيْتَنَا وَهَبْ لَنَا مِنْ لَدُنْكَ رَحْمَةً ۚ إِنَّكَ أَنْتَ الْوَهَّابُ',
+    source: 'دعاء القبول والثبات · سورة آل عمران ٨',
+    surahNumber: 3,
+    ayahNumbers: [8],
+  },
 ];
 
 const FEATURED_PHOTO_VIDEOS: VideoSceneEntry[] = [
-  { id: 'v-vid-ramadan-street', label: 'زينة رمضان بالشوارع', subtitle: 'فوانيس وأضواء + صوت المقرئ', category: 'ramadan', bgId: 'ramadan-street-img', effect: 'gold-dust', motionStyle: 'karaoke', overlayOpacity: 40, verseIndex: 1, customText: RAMADAN_LINES[0].text, customSource: RAMADAN_LINES[0].source },
-  { id: 'v-vid-eid-street', label: 'فرحة وصلاة العيد', subtitle: 'أجواء العيد + صوت المقرئ', category: 'eid', bgId: 'eid-street-img', effect: 'sunbeams', motionStyle: 'reveal', overlayOpacity: 42, verseIndex: 0, customText: EID_LINES[0].text, customSource: EID_LINES[0].source },
-  { id: 'v-vid-mountain-dawn', label: 'جبال الفجر الهادئة', subtitle: 'أشعة الفجر + صوت المقرئ', category: 'quran', bgId: 'mountain-dawn-img', effect: 'sunbeams', motionStyle: 'karaoke', overlayOpacity: 38, verseIndex: 0 },
-  { id: 'v-vid-sea-sunset', label: 'غروب البحر', subtitle: 'غبار ذهبي + صوت المقرئ', category: 'quran', bgId: 'sea-sunset-img', effect: 'gold-dust', motionStyle: 'reveal', overlayOpacity: 38, verseIndex: 2 },
-  { id: 'v-vid-mosque-grand', label: 'المسجد الكبير', subtitle: 'أشعة نور + صوت المقرئ', category: 'quran', bgId: 'mosque-grand-img', effect: 'sunbeams', motionStyle: 'karaoke', overlayOpacity: 40, verseIndex: 4 },
-  { id: 'v-vid-garden-green', label: 'حديقة وروضة خضراء', subtitle: 'أشعة الصباح + صوت المقرئ', category: 'quran', bgId: 'garden-green-img', effect: 'sunbeams', motionStyle: 'reveal', overlayOpacity: 42, verseIndex: 3 },
-  { id: 'v-vid-ramadan-crescent', label: 'هلال رمضان الذهبي', subtitle: 'نجوم + تظليل متدرّج', category: 'ramadan', bgId: 'ramadan-crescent-img', effect: 'stars', motionStyle: 'karaoke', overlayOpacity: 36, verseIndex: 1, customText: RAMADAN_LINES[0].text, customSource: RAMADAN_LINES[0].source },
-  { id: 'v-vid-ramadan-fanoos', label: 'فانوس السحور', subtitle: 'غبار ذهبي + ظهور', category: 'ramadan', bgId: 'ramadan-fanoos-img', effect: 'gold-dust', motionStyle: 'reveal', overlayOpacity: 42, verseIndex: 4, customText: RAMADAN_LINES[1].text, customSource: RAMADAN_LINES[1].source },
-  { id: 'v-vid-eid-fitr', label: 'ياسمين عيد الفطر', subtitle: 'أشعة ذهبية + ظهور', category: 'eid', bgId: 'eid-fitr-floral-img', effect: 'sunbeams', motionStyle: 'reveal', overlayOpacity: 44, verseIndex: 0, customText: EID_LINES[0].text, customSource: EID_LINES[0].source },
-  { id: 'v-vid-eid-adha', label: 'صحن الحرم ليلاً', subtitle: 'نجوم متلألئة + تظليل', category: 'eid', bgId: 'eid-adha-court-img', effect: 'stars', motionStyle: 'karaoke', overlayOpacity: 42, verseIndex: 5, customText: EID_LINES[1].text, customSource: EID_LINES[1].source },
-  { id: 'v-vid-sea-moon', label: 'بحر القمر', subtitle: 'نجوم + تظليل هادئ', category: 'quran', bgId: 'sea-moon-img', effect: 'stars', motionStyle: 'karaoke', overlayOpacity: 38, verseIndex: 4 },
-  { id: 'v-vid-olive', label: 'دوحة الزيتون', subtitle: 'أشعة الفجر + ظهور', category: 'quran', bgId: 'olive-img', effect: 'sunbeams', motionStyle: 'reveal', overlayOpacity: 46, verseIndex: 0 },
-  { id: 'v-vid-valley', label: 'سكينة الفجر', subtitle: 'أشعة + وادي الفجر', category: 'quran', bgId: 'valley-img', effect: 'sunbeams', motionStyle: 'karaoke', overlayOpacity: 42, verseIndex: 0 },
-  { id: 'v-vid-lantern', label: 'فانوس الليل', subtitle: 'غبار ذهبي + ظهور', category: 'ramadan', bgId: 'lantern-img', effect: 'gold-dust', motionStyle: 'reveal', overlayOpacity: 44, verseIndex: 1 },
-  { id: 'v-vid-stars', label: 'محراب النجوم', subtitle: 'نجوم متلألئة + تظليل', category: 'quran', bgId: 'starry-img', effect: 'stars', motionStyle: 'karaoke', overlayOpacity: 48, verseIndex: 4 },
-  { id: 'v-vid-mosque', label: 'غروب المسجد', subtitle: 'أشعة ذهبية + تمرير', category: 'eid', bgId: 'mosque-img', effect: 'sunbeams', motionStyle: 'scroll', overlayOpacity: 46, verseIndex: 2 },
-  { id: 'v-vid-rain', label: 'مطر الرحمة', subtitle: 'زخات مطر + تظليل', category: 'quran', bgId: 'rain-img', effect: 'rain', motionStyle: 'karaoke', overlayOpacity: 46, verseIndex: 3 },
-  { id: 'v-vid-emerald', label: 'زمردي مزخرف', subtitle: 'غبار ذهبي + نبض', category: 'quran', bgId: 'emerald-img', effect: 'gold-dust', motionStyle: 'pulse', overlayOpacity: 44, verseIndex: 5 },
-  { id: 'v-vid-desert', label: 'هلال الصحراء', subtitle: 'نجوم + ظهور تدريجي', category: 'ramadan', bgId: 'desert-img', effect: 'stars', motionStyle: 'reveal', overlayOpacity: 40, verseIndex: 2 },
-  { id: 'v-vid-dawn', label: 'فجر المشربية', subtitle: 'أشعة ذهبية + تظليل', category: 'quran', bgId: 'dawn-img', effect: 'sunbeams', motionStyle: 'karaoke', overlayOpacity: 44, verseIndex: 1 },
+  // Nature & Quranic scenes (exact matched ayah recitation)
+  { id: 'v-vid-mountain-dawn', label: 'جبال الفجر الهادئة', subtitle: 'طبيعة · بصوت المقرئ', category: 'quran', bgId: 'mountain-dawn-img', effect: 'sunbeams', motionStyle: 'karaoke', overlayOpacity: 38, verseIndex: 0 },
+  { id: 'v-vid-sea-sunset', label: 'غروب البحر الهادئ', subtitle: 'بحور · بصوت المقرئ', category: 'quran', bgId: 'sea-sunset-img', effect: 'gold-dust', motionStyle: 'reveal', overlayOpacity: 38, verseIndex: 2 },
+  { id: 'v-vid-sea-moon', label: 'بحر القمر', subtitle: 'بحور وليل · بصوت المقرئ', category: 'quran', bgId: 'sea-moon-img', effect: 'stars', motionStyle: 'karaoke', overlayOpacity: 38, verseIndex: 4 },
+  { id: 'v-vid-garden-green', label: 'حديقة وروضة خضراء', subtitle: 'جناين · بصوت المقرئ', category: 'quran', bgId: 'garden-green-img', effect: 'sunbeams', motionStyle: 'reveal', overlayOpacity: 42, verseIndex: 3 },
+  { id: 'v-vid-olive', label: 'جنائن الزيتون', subtitle: 'طبيعة · بصوت المقرئ', category: 'quran', bgId: 'olive-img', effect: 'sunbeams', motionStyle: 'reveal', overlayOpacity: 44, verseIndex: 0 },
+  { id: 'v-vid-valley', label: 'وادي الفجر الأخضر', subtitle: 'جبال ووديان · بصوت المقرئ', category: 'quran', bgId: 'valley-img', effect: 'sunbeams', motionStyle: 'karaoke', overlayOpacity: 42, verseIndex: 1 },
+  { id: 'v-vid-rain', label: 'مطر الطبيعة', subtitle: 'زخات مطر · بصوت المقرئ', category: 'quran', bgId: 'rain-img', effect: 'rain', motionStyle: 'karaoke', overlayOpacity: 46, verseIndex: 3 },
+  { id: 'v-vid-desert', label: 'كثبان الصحراء والهلال', subtitle: 'طبيعة · بصوت المقرئ', category: 'quran', bgId: 'desert-img', effect: 'stars', motionStyle: 'reveal', overlayOpacity: 40, verseIndex: 5 },
+  { id: 'v-vid-stars', label: 'سماء الليل والنجوم', subtitle: 'نجوم · بصوت المقرئ', category: 'quran', bgId: 'starry-img', effect: 'stars', motionStyle: 'karaoke', overlayOpacity: 44, verseIndex: 4 },
+  { id: 'v-vid-dawn', label: 'إشراقة الفجر', subtitle: 'أشعة الفجر · بصوت المقرئ', category: 'quran', bgId: 'dawn-img', effect: 'sunbeams', motionStyle: 'karaoke', overlayOpacity: 42, verseIndex: 1 },
+  // Ramadan scenes (real human male reciter voice matched 100% word-for-word)
+  { id: 'v-vid-ramadan-street', label: 'زينة رمضان بالشوارع', subtitle: 'رمضان · تلاوة آيات ليلة القدر', category: 'ramadan', bgId: 'ramadan-street-img', effect: 'gold-dust', motionStyle: 'karaoke', overlayOpacity: 40, customText: RAMADAN_LINES[0].text, customSource: RAMADAN_LINES[0].source, surahNumber: RAMADAN_LINES[0].surahNumber, ayahNumbers: RAMADAN_LINES[0].ayahNumbers },
+  { id: 'v-vid-ramadan-crescent', label: 'هلال رمضان الذهبي', subtitle: 'رمضان · تلاوة آية الصيام', category: 'ramadan', bgId: 'ramadan-crescent-img', effect: 'stars', motionStyle: 'karaoke', overlayOpacity: 36, customText: RAMADAN_LINES[1].text, customSource: RAMADAN_LINES[1].source, surahNumber: RAMADAN_LINES[1].surahNumber, ayahNumbers: RAMADAN_LINES[1].ayahNumbers },
+  { id: 'v-vid-ramadan-fanoos', label: 'فانوس السحور', subtitle: 'رمضان · دعاء ربنا آتنا بالصوت', category: 'ramadan', bgId: 'ramadan-fanoos-img', effect: 'gold-dust', motionStyle: 'karaoke', overlayOpacity: 42, customText: RAMADAN_LINES[2].text, customSource: RAMADAN_LINES[2].source, surahNumber: RAMADAN_LINES[2].surahNumber, ayahNumbers: RAMADAN_LINES[2].ayahNumbers },
+  { id: 'v-vid-lantern', label: 'فانوس ليالي رمضان', subtitle: 'رمضان · دعاء الوالدين بالصوت', category: 'ramadan', bgId: 'lantern-img', effect: 'gold-dust', motionStyle: 'karaoke', overlayOpacity: 44, customText: RAMADAN_LINES[3].text, customSource: RAMADAN_LINES[3].source, surahNumber: RAMADAN_LINES[3].surahNumber, ayahNumbers: RAMADAN_LINES[3].ayahNumbers },
+  // Eid & Jumuah scenes (real human male Eid Takbeerat & Surah Al-Kahf recitation)
+  { id: 'v-vid-eid-street', label: 'فرحة وصلاة العيد', subtitle: 'عيد · تكبيرات العيد بصوت رجالي', category: 'eid', bgId: 'eid-street-img', effect: 'sunbeams', motionStyle: 'karaoke', overlayOpacity: 42, customText: EID_LINES[0].text, customSource: EID_LINES[0].source, customAudioUrl: EID_LINES[0].customAudioUrl },
+  { id: 'v-vid-eid-fitr', label: 'ياسمين عيد الفطر', subtitle: 'عيد · تكبيرات العيد بصوت رجالي', category: 'eid', bgId: 'eid-fitr-floral-img', effect: 'sunbeams', motionStyle: 'karaoke', overlayOpacity: 44, customText: EID_LINES[2].text, customSource: EID_LINES[2].source, customAudioUrl: EID_LINES[2].customAudioUrl },
+  { id: 'v-vid-eid-adha', label: 'صحن الحرم في العيد', subtitle: 'جمعة مباركة · تلاوة من سورة الكهف', category: 'eid', bgId: 'eid-adha-court-img', effect: 'stars', motionStyle: 'karaoke', overlayOpacity: 42, customText: EID_LINES[1].text, customSource: EID_LINES[1].source, surahNumber: EID_LINES[1].surahNumber, ayahNumbers: EID_LINES[1].ayahNumbers },
 ];
 
 export const VIDEO_SCENE_LIBRARY: VideoSceneEntry[] = [
   ...FEATURED_PHOTO_VIDEOS,
-  // 27 more Quranic animated art videos
-  ...Array.from({ length: 27 }, (_, i): VideoSceneEntry => {
+  ...Array.from({ length: 12 }, (_, i): VideoSceneEntry => {
     const art = getCardArtById(`quran-art-${i + 1}`);
     return {
       id: `v-quran-art-${i + 1}`,
       label: art.label,
-      subtitle: `${STYLE_LABELS[art.style as Exclude<CardArtStyle, 'photo'>] ?? 'فني'} · بصوت المقرئ`,
+      subtitle: `${STYLE_LABELS[art.style as Exclude<CardArtStyle, 'photo'>] ?? 'طبيعة'} · بصوت المقرئ`,
       category: 'quran',
       bgId: art.id,
       effect: art.defaultEffect,
@@ -334,40 +372,42 @@ export const VIDEO_SCENE_LIBRARY: VideoSceneEntry[] = [
       verseIndex: i % 6,
     };
   }),
-  // 30 more Ramadan animated art videos (linked to audio!)
-  ...Array.from({ length: 30 }, (_, i): VideoSceneEntry => {
+  ...Array.from({ length: 8 }, (_, i): VideoSceneEntry => {
     const art = getCardArtById(`ramadan-art-${i + 1}`);
     const line = RAMADAN_LINES[i % RAMADAN_LINES.length];
     return {
       id: `v-ramadan-art-${i + 1}`,
       label: art.label,
-      subtitle: `${STYLE_LABELS[art.style as Exclude<CardArtStyle, 'photo'>] ?? 'رمضاني'} · بصوت المقرئ`,
+      subtitle: 'أجواء رمضان · بصوت المقرئ',
       category: 'ramadan',
       bgId: art.id,
       effect: art.defaultEffect,
       motionStyle: MOTION_CYCLE[(i + 1) % MOTION_CYCLE.length],
       overlayOpacity: art.isLight ? 0 : 24,
-      verseIndex: i % 6,
       customText: line.text,
       customSource: line.source,
+      surahNumber: line.surahNumber,
+      ayahNumbers: line.ayahNumbers,
+      customAudioUrl: line.customAudioUrl,
     };
   }),
-  // 31 more Eid & Greetings animated art videos (linked to audio!)
-  ...Array.from({ length: 31 }, (_, i): VideoSceneEntry => {
+  ...Array.from({ length: 8 }, (_, i): VideoSceneEntry => {
     const art = getCardArtById(`eid-art-${i + 1}`);
     const line = EID_LINES[i % EID_LINES.length];
     return {
       id: `v-eid-art-${i + 1}`,
       label: art.label,
-      subtitle: `${STYLE_LABELS[art.style as Exclude<CardArtStyle, 'photo'>] ?? 'معايدة'} · بصوت المقرئ`,
+      subtitle: line.customAudioUrl ? 'عيد · تكبيرات بصوت رجالي' : 'مناسبات · بصوت المقرئ',
       category: 'eid',
       bgId: art.id,
       effect: art.defaultEffect,
       motionStyle: MOTION_CYCLE[(i + 2) % MOTION_CYCLE.length],
       overlayOpacity: art.isLight ? 0 : 24,
-      verseIndex: i % 6,
       customText: line.text,
       customSource: line.source,
+      surahNumber: line.surahNumber,
+      ayahNumbers: line.ayahNumbers,
+      customAudioUrl: line.customAudioUrl,
     };
   }),
 ];

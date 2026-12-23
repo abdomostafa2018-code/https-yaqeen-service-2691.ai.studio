@@ -1,6 +1,20 @@
 import { useEffect, useState } from 'react';
-import { BookOpen, Volume2, VolumeX, Search, PlayCircle, Copy, Check, User } from 'lucide-react';
+import {
+  BookOpen,
+  Volume2,
+  VolumeX,
+  Search,
+  PlayCircle,
+  Download,
+  Check,
+  User,
+  ArrowRight,
+  ChevronRight,
+  ChevronLeft,
+} from 'lucide-react';
 import { toArabicIndic } from '../data/quranData';
+import { saveCardAsImage } from '../utils/saveCardImage';
+import { speakArabicMale } from '../utils/audioSpeech';
 
 interface NawawiEntry {
   number: number;
@@ -251,10 +265,10 @@ const NAWAWI_COLLECTION: NawawiEntry[] = [
 
 export function NawawiFortyView() {
   const [query, setQuery] = useState('');
-  const [selectedNum, setSelectedNum] = useState<number>(1);
+  const [selectedNum, setSelectedNum] = useState<number | null>(null);
   const [speakingId, setSpeakingId] = useState<number | null>(null);
   const [volume, setVolume] = useState(0.95);
-  const [copiedId, setCopiedId] = useState<number | null>(null);
+  const [savedId, setSavedId] = useState<number | null>(null);
 
   useEffect(() => {
     return () => {
@@ -276,7 +290,27 @@ export function NawawiFortyView() {
     );
   });
 
-  const active = filtered.find((i) => i.number === selectedNum) ?? filtered[0] ?? NAWAWI_COLLECTION[0];
+  const activeIdx =
+    selectedNum !== null ? NAWAWI_COLLECTION.findIndex((i) => i.number === selectedNum) : -1;
+  const active = activeIdx >= 0 ? NAWAWI_COLLECTION[activeIdx] : null;
+
+  const openHadith = (num: number) => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      setSpeakingId(null);
+    }
+    setSelectedNum(num);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleBackToIndex = () => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      setSpeakingId(null);
+    }
+    setSelectedNum(null);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
 
   const handleSpeak = (item: NawawiEntry) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
@@ -285,39 +319,185 @@ export function NawawiFortyView() {
       setSpeakingId(null);
       return;
     }
-    window.speechSynthesis.cancel();
     const text = `الحديث رقم ${item.number}. ${item.title}. عن ${item.narrator}. قال رسول الله صلى الله عليه وسلم: ${item.coreText}. الشرح: ${item.explanation}`;
-    const utter = new SpeechSynthesisUtterance(text);
-    utter.lang = 'ar-SA';
-    utter.rate = 0.9;
-    utter.volume = Math.max(0, Math.min(1, volume));
-    utter.onend = () => setSpeakingId(null);
-    utter.onerror = () => setSpeakingId(null);
-    setSpeakingId(item.number);
-    window.speechSynthesis.speak(utter);
+    const utter = speakArabicMale(text, {
+      rate: 0.9,
+      pitch: 0.88,
+      volume: Math.max(0, Math.min(1, volume)),
+      onStart: () => setSpeakingId(item.number),
+      onEnd: () => setSpeakingId(null),
+      onError: () => setSpeakingId(null),
+    });
+    if (!utter) {
+      setSpeakingId(null);
+    }
   };
 
-  const handleCopy = (item: NawawiEntry) => {
-    navigator.clipboard
-      ?.writeText(`${item.title}\n«${item.coreText}»\n— عن ${item.narrator} (${item.source})\nالشرح: ${item.explanation}`)
-      .catch(() => undefined);
-    setCopiedId(item.number);
-    setTimeout(() => setCopiedId(null), 1600);
+  const handleSaveImage = async (item: NawawiEntry) => {
+    const ok = await saveCardAsImage({
+      title: `الأربعين النووية · حديث ${toArabicIndic(item.number)}`,
+      subtitle: item.title,
+      text: `« ${item.coreText} »\n\nالشرح: ${item.explanation}`,
+      source: `عن ${item.narrator} · ${item.source}`,
+      filename: `nawawi-${item.number}`,
+    });
+    if (ok) {
+      setSavedId(item.number);
+      setTimeout(() => setSavedId(null), 1800);
+    }
   };
+
+  if (active) {
+    const prev = activeIdx > 0 ? NAWAWI_COLLECTION[activeIdx - 1] : null;
+    const next = activeIdx < NAWAWI_COLLECTION.length - 1 ? NAWAWI_COLLECTION[activeIdx + 1] : null;
+
+    return (
+      <div className="space-y-5 animate-fade-in">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#181A18]/10 dark:border-white/10">
+          <button
+            type="button"
+            onClick={handleBackToIndex}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white dark:bg-[#121A17] border border-[#181A18]/12 dark:border-white/12 text-xs sm:text-sm font-medium text-[#14533C] dark:text-[#66C7A3] hover:bg-[#14533C]/10 transition-colors"
+          >
+            <ArrowRight className="w-4 h-4" />
+            <span>رجوع للفهرس</span>
+          </button>
+          <span className="text-xs font-medium text-[#6B6E68] dark:text-[#9CA5A0]">
+            الحديث {toArabicIndic(activeIdx + 1)} من {toArabicIndic(NAWAWI_COLLECTION.length)}
+          </span>
+        </div>
+
+        <article className="rounded-3xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 sm:p-8 space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#181A18]/8 dark:border-white/8">
+            <div>
+              <p className="text-xs font-medium text-[#9A7B3E] dark:text-[#E2C27A]">
+                الحديث رقم {toArabicIndic(active.number)} · {active.source}
+              </p>
+              <h1 className="mt-1 text-xl sm:text-2xl font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+                {active.title}
+              </h1>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => handleSpeak(active)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium transition-colors ${
+                  speakingId === active.number
+                    ? 'bg-[#9A7B3E] text-white'
+                    : 'bg-[#14533C] text-white hover:bg-[#0f422f]'
+                }`}
+              >
+                {speakingId === active.number ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                <span>{speakingId === active.number ? 'إيقاف القراءة' : 'استماع صوتي'}</span>
+              </button>
+              <div className="flex items-center gap-1.5 bg-[#F4F1EA] dark:bg-white/10 rounded-xl px-2.5 py-1.5">
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={volume}
+                  onChange={(e) => setVolume(Number(e.target.value))}
+                  className="w-16 accent-[#14533C] cursor-pointer"
+                  aria-label="مستوى الصوت"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-2xl bg-[#FBF6EA] dark:bg-[#17150F] border border-[#C9B382]/40 p-6">
+            <p className="font-editorial text-2xl sm:text-[28px] leading-[2.1] text-[#14533C] dark:text-[#9BE2C6]">
+              « {active.coreText} »
+            </p>
+            <p className="mt-3 text-xs text-[#6B5A32] dark:text-[#E2C27A]">
+              رواه: {active.narrator}
+            </p>
+          </div>
+
+          <div className="space-y-2">
+            <h2 className="text-sm font-semibold text-[#181A18] dark:text-[#F2EFE9]">الشرح والفائدة الميسّرة</h2>
+            <p className="text-sm sm:text-base text-[#3F433E] dark:text-[#D1D6D0] leading-8">
+              {active.explanation}
+            </p>
+          </div>
+
+          <div className="rounded-2xl bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/8 dark:border-white/8 p-5 flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[#14533C]/10 dark:bg-[#5DC69F]/15 text-[#14533C] dark:text-[#66C7A3] flex items-center justify-center shrink-0">
+              <User className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+                ترجمة الراوي: {active.narrator}
+              </h3>
+              <p className="mt-1 text-xs sm:text-sm text-[#5E625D] dark:text-[#A5AEA8] leading-relaxed">
+                {active.narratorBio}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#181A18]/8 dark:border-white/8">
+            <a
+              href={`https://www.youtube.com/results?search_query=${encodeURIComponent(`شرح حديث ${active.title} الأربعين النووية`)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-red-600/10 text-red-700 dark:text-red-300 border border-red-600/20 text-xs font-semibold hover:bg-red-600/15 transition-colors"
+            >
+              <PlayCircle className="w-4 h-4" />
+              <span>مشاهدة فيديو شرح الحديث</span>
+            </a>
+
+            <button
+              type="button"
+              onClick={() => void handleSaveImage(active)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14533C] text-white text-xs font-medium hover:bg-[#0f422f] transition-colors"
+            >
+              {savedId === active.number ? <Check className="w-3.5 h-3.5 text-[#E2C27A]" /> : <Download className="w-3.5 h-3.5" />}
+              <span>{savedId === active.number ? 'تم حفظ الصورة' : 'حفظ كصورة بشعار يقين'}</span>
+            </button>
+          </div>
+        </article>
+
+        <div className="flex items-center justify-between gap-3">
+          {prev ? (
+            <button
+              type="button"
+              onClick={() => openHadith(prev.number)}
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-white dark:bg-[#121A17] border border-[#181A18]/12 dark:border-white/12 text-xs sm:text-sm font-medium hover:border-[#14533C]/45 transition-colors"
+            >
+              <ChevronRight className="w-4 h-4" />
+              <span className="truncate max-w-[160px]">السابق: {prev.title}</span>
+            </button>
+          ) : (
+            <div />
+          )}
+          {next ? (
+            <button
+              type="button"
+              onClick={() => openHadith(next.number)}
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#14533C] text-white text-xs sm:text-sm font-medium hover:bg-[#0f422f] transition-colors"
+            >
+              <span className="truncate max-w-[160px]">التالي: {next.title}</span>
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          ) : (
+            <div />
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 animate-fade-in">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-4 border-b border-[#181A18]/10 dark:border-white/10">
         <div>
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-md bg-[#D4B46E] text-[#111A16] mb-2">
-            NEW جديد
-          </span>
           <h1 className="text-2xl sm:text-3xl font-semibold text-[#181A18] dark:text-[#F2EFE9] inline-flex items-center gap-2.5">
             <BookOpen className="w-6 h-6 text-[#14533C] dark:text-[#66C7A3]" />
-            <span>الأربعين النووية</span>
+            <span>فهرس الأربعين النووية</span>
           </h1>
           <p className="mt-1.5 text-sm text-[#5E625D] dark:text-[#A5AEA8]">
-            نصّ الحديث وشرحه الميسّر وترجمة راويه، مع الاستماع الصوتي وروابط فيديو الشرح في تصميم مريح للقراءة.
+            اختر أي حديث من الفهرس لفتح صفحته كاملة مع الشرح الميسّر وترجمة الراوي والاستماع الصوتي وحفظه كصورة.
           </p>
         </div>
         <div className="relative w-full sm:w-64">
@@ -332,135 +512,37 @@ export function NawawiFortyView() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Hadith Index Sidebar */}
-        <aside className="lg:col-span-4 rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-3 max-h-[540px] overflow-y-auto space-y-1.5">
-          {filtered.map((item) => {
-            const isSelected = active?.number === item.number;
-            return (
-              <button
-                key={item.number}
-                type="button"
-                onClick={() => setSelectedNum(item.number)}
-                className={`w-full text-right rounded-xl px-3.5 py-2.5 flex items-center gap-3 transition-colors ${
-                  isSelected
-                    ? 'bg-[#14533C] text-white'
-                    : 'hover:bg-[#F4F1EA] dark:hover:bg-white/5 text-[#181A18] dark:text-[#EAE7E1]'
-                }`}
-              >
-                <span
-                  className={`w-7 h-7 rounded-lg text-xs font-semibold flex items-center justify-center shrink-0 tabular-nums ${
-                    isSelected
-                      ? 'bg-[#D4B46E] text-[#111A16]'
-                      : 'bg-[#14533C]/10 text-[#14533C] dark:bg-[#5DC69F]/15 dark:text-[#66C7A3]'
-                  }`}
-                >
+      {filtered.length === 0 ? (
+        <div className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-10 text-center text-sm text-[#6B6E68] dark:text-[#9CA5A0]">
+          لا توجد نتائج مطابقة لبحثك.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {filtered.map((item) => (
+            <button
+              key={item.number}
+              type="button"
+              onClick={() => openHadith(item.number)}
+              className="group text-right rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 hover:border-[#14533C]/50 hover:shadow-md p-4 flex items-center justify-between gap-3 transition-all"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-10 h-10 rounded-xl bg-[#14533C]/10 dark:bg-[#5DC69F]/15 text-[#14533C] dark:text-[#66C7A3] font-bold text-sm flex items-center justify-center shrink-0 tabular-nums group-hover:bg-[#14533C] group-hover:text-white transition-colors">
                   {toArabicIndic(item.number)}
                 </span>
-                <span className="text-sm font-medium line-clamp-1">{item.title}</span>
-              </button>
-            );
-          })}
-        </aside>
-
-        {/* Reading Pane */}
-        {active && (
-          <article className="lg:col-span-8 rounded-3xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 sm:p-8 space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#181A18]/8 dark:border-white/8">
-              <div>
-                <p className="text-xs font-medium text-[#9A7B3E] dark:text-[#E2C27A]">
-                  الحديث رقم {toArabicIndic(active.number)} · {active.source}
-                </p>
-                <h2 className="mt-1 text-xl sm:text-2xl font-semibold text-[#181A18] dark:text-[#F2EFE9]">
-                  {active.title}
-                </h2>
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => handleSpeak(active)}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium transition-colors ${
-                    speakingId === active.number
-                      ? 'bg-[#9A7B3E] text-white'
-                      : 'bg-[#14533C] text-white hover:bg-[#0f422f]'
-                  }`}
-                >
-                  {speakingId === active.number ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                  <span>{speakingId === active.number ? 'إيقاف القراءة الصوتية' : 'استماع صوتي'}</span>
-                </button>
-                <div className="flex items-center gap-1.5 bg-[#F4F1EA] dark:bg-white/10 rounded-xl px-2.5 py-1.5">
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={volume}
-                    onChange={(e) => setVolume(Number(e.target.value))}
-                    className="w-16 accent-[#14533C] cursor-pointer"
-                    aria-label="مستوى الصوت"
-                  />
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-[#181A18] dark:text-[#F2EFE9] line-clamp-1">
+                    {item.title}
+                  </p>
+                  <p className="text-[11px] text-[#6B6E68] dark:text-[#9CA5A0] mt-0.5 line-clamp-1">
+                    {item.source} · {item.narrator}
+                  </p>
                 </div>
               </div>
-            </div>
-
-            {/* Hadith Text */}
-            <div className="rounded-2xl bg-[#FBF6EA] dark:bg-[#17150F] border border-[#C9B382]/40 p-6">
-              <p className="font-editorial text-2xl sm:text-[28px] leading-[2.1] text-[#14533C] dark:text-[#9BE2C6]">
-                « {active.coreText} »
-              </p>
-              <p className="mt-3 text-xs text-[#6B5A32] dark:text-[#E2C27A]">
-                رواه: {active.narrator}
-              </p>
-            </div>
-
-            {/* Explanation */}
-            <div className="space-y-2">
-              <h3 className="text-sm font-semibold text-[#181A18] dark:text-[#F2EFE9]">الشرح والفائدة الميسّرة</h3>
-              <p className="text-sm sm:text-base text-[#3F433E] dark:text-[#D1D6D0] leading-8">
-                {active.explanation}
-              </p>
-            </div>
-
-            {/* Narrator Bio */}
-            <div className="rounded-2xl bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/8 dark:border-white/8 p-5 flex items-start gap-3">
-              <div className="w-9 h-9 rounded-xl bg-[#14533C]/10 dark:bg-[#5DC69F]/15 text-[#14533C] dark:text-[#66C7A3] flex items-center justify-center shrink-0">
-                <User className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-semibold text-[#181A18] dark:text-[#F2EFE9]">
-                  ترجمة الراوي: {active.narrator}
-                </h3>
-                <p className="mt-1 text-xs sm:text-sm text-[#5E625D] dark:text-[#A5AEA8] leading-relaxed">
-                  {active.narratorBio}
-                </p>
-              </div>
-            </div>
-
-            {/* Actions & Explanation Video Link */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#181A18]/8 dark:border-white/8">
-              <a
-                href={`https://www.youtube.com/results?search_query=${encodeURIComponent(`شرح حديث ${active.title} الأربعين النووية`)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-red-600/10 text-red-700 dark:text-red-300 border border-red-600/20 text-xs font-semibold hover:bg-red-600/15 transition-colors"
-              >
-                <PlayCircle className="w-4 h-4" />
-                <span>مشاهدة فيديو شرح الحديث</span>
-              </a>
-
-              <button
-                type="button"
-                onClick={() => handleCopy(active)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#181A18]/15 dark:border-white/15 text-xs font-medium hover:bg-[#F3F0EA] dark:hover:bg-white/10"
-              >
-                {copiedId === active.number ? <Check className="w-3.5 h-3.5 text-[#14533C]" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedId === active.number ? 'تم النسخ' : 'نسخ الحديث والشرح'}</span>
-              </button>
-            </div>
-          </article>
-        )}
-      </div>
+              <ChevronLeft className="w-4 h-4 text-[#8E928C] group-hover:text-[#14533C] dark:group-hover:text-[#66C7A3] shrink-0" />
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

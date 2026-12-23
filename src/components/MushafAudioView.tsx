@@ -6,7 +6,6 @@ import {
   Plus,
   Headphones,
   BookOpen,
-  Copy,
   Check,
   Download,
   Palette,
@@ -33,6 +32,7 @@ import {
   resolveRealSurahNumber,
   toArabicIndic,
 } from '../data/quranData';
+import { saveCardAsImage } from '../utils/saveCardImage';
 import {
   JUZ_LIST,
   fetchAndCacheFullQuran,
@@ -514,25 +514,32 @@ export function MushafAudioView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mushafView, subTab, readingMode, selectedSurahNum, currentPage, pendingScrollAyah, activeSurah.ayahs.length, pageGroups.length]);
 
-  const handleCopyCurrent = () => {
-    if (readingMode === 'page') {
-      const txt = pageGroups
-        .map(
-          (g) =>
-            `${g.surahName}\n${g.ayahs
-              .map((a) => `${a.text} ﴿${toArabicIndic(a.numberInSurah)}﴾`)
-              .join(' ')}`
-        )
-        .join('\n\n');
-      navigator.clipboard?.writeText(`صفحة ${toArabicIndic(currentPage)}\n\n${txt}`).catch(() => undefined);
-    } else {
-      const text = activeSurah.ayahs
-        .map((a) => `${a.text} ﴿${toArabicIndic(a.numberInSurah)}﴾`)
-        .join(' ');
-      navigator.clipboard?.writeText(`${activeSurah.name}\n\n${text}`).catch(() => undefined);
+  const handleCopyCurrent = async () => {
+    const firstAyahs =
+      readingMode === 'page'
+        ? pageGroups.flatMap((g) => g.ayahs).slice(0, 6)
+        : activeSurah.ayahs.slice(0, 6);
+    const text =
+      firstAyahs.map((a) => `${a.text} ﴿${toArabicIndic(a.numberInSurah)}﴾`).join(' ') ||
+      activeSurah.name;
+    const title =
+      readingMode === 'page'
+        ? `المصحف الشريف · صفحة ${toArabicIndic(currentPage)}`
+        : `سورة ${activeSurah.name}`;
+    const source =
+      readingMode === 'page'
+        ? pageGroups.map((g) => g.surahName).join(' · ')
+        : `القرآن الكريم · سورة ${activeSurah.name}`;
+    const ok = await saveCardAsImage({
+      text,
+      source,
+      title,
+      filename: `yaqeen-mushaf-${readingMode === 'page' ? `p${currentPage}` : `s${activeSurah.number}`}.png`,
+    });
+    if (ok) {
+      setCopiedId('copy');
+      setTimeout(() => setCopiedId(null), 1800);
     }
-    setCopiedId('copy');
-    setTimeout(() => setCopiedId(null), 1800);
   };
 
   const handleAyahClick = (
@@ -1441,15 +1448,15 @@ export function MushafAudioView({
                 </button>
                 <button
                   type="button"
-                  onClick={handleCopyCurrent}
+                  onClick={() => void handleCopyCurrent()}
                   className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border border-[#181A18]/12 dark:border-white/12 hover:bg-[#F4F1EA] dark:hover:bg-white/5 whitespace-nowrap"
                 >
                   {copiedId === 'copy' ? (
                     <Check className="w-3.5 h-3.5" />
                   ) : (
-                    <Copy className="w-3.5 h-3.5" />
+                    <Download className="w-3.5 h-3.5" />
                   )}
-                  <span>{copiedId === 'copy' ? 'نُسخت' : 'نسخ'}</span>
+                  <span>{copiedId === 'copy' ? 'حُفظت' : 'حفظ كصورة'}</span>
                 </button>
               </div>
             </div>

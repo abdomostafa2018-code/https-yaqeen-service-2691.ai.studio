@@ -9,7 +9,7 @@ import {
   ChevronRight,
   Award,
   Heart,
-  Copy,
+  Download,
   Check,
   Share2,
   Minus,
@@ -23,6 +23,7 @@ import {
 } from '../data/storiesData';
 import { IslamicQuizPanel } from './IslamicQuizPanel';
 import { toArabicIndic } from '../data/quranData';
+import { saveCardAsImage } from '../utils/saveCardImage';
 
 interface StoriesViewProps {
   onOpenCardMaker: (text: string, source: string) => void;
@@ -116,10 +117,18 @@ export function StoriesView({ onOpenCardMaker }: StoriesViewProps) {
     return `${story.title}\n${story.source}\n\n${story.paragraphs.join('\n\n')}\n\n«${story.highlightQuote}»\n\nالدروس المستفادة:\n${story.lessons.map((l) => `• ${l}`).join('\n')}\n\n— من تطبيق يقين`;
   };
 
-  const handleCopyStory = () => {
-    navigator.clipboard?.writeText(formatStoryForShare(activeStory)).catch(() => undefined);
-    setCopiedId(activeStory.id);
-    setTimeout(() => setCopiedId(null), 1800);
+  const handleSaveStoryImage = async () => {
+    const ok = await saveCardAsImage({
+      text: activeStory.highlightQuote,
+      source: `${activeStory.title} · ${activeStory.source}`,
+      title: activeStory.category,
+      subtitle: activeStory.lessons[0],
+      filename: `yaqeen-story-${activeStory.id}.png`,
+    });
+    if (ok) {
+      setCopiedId(activeStory.id);
+      setTimeout(() => setCopiedId(null), 1800);
+    }
   };
 
   const handleShareStory = async () => {
@@ -129,10 +138,10 @@ export function StoriesView({ onOpenCardMaker }: StoriesViewProps) {
         await navigator.share({ title: activeStory.title, text });
         return;
       } catch {
-        // fallback to copy
+        // fallback to saving card image
       }
     }
-    handleCopyStory();
+    await handleSaveStoryImage();
   };
 
   const allFilters: FilterOption[] = ['الكل', 'المفضلة', ...STORY_CATEGORIES.filter((c) => c !== 'الكل')];
@@ -344,15 +353,15 @@ export function StoriesView({ onOpenCardMaker }: StoriesViewProps) {
 
                   <button
                     type="button"
-                    onClick={handleCopyStory}
+                    onClick={() => void handleSaveStoryImage()}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#181A18]/12 dark:border-white/12 text-xs font-medium text-[#575A55] dark:text-[#B4B9B3] hover:bg-[#F4F1EA] dark:hover:bg-white/5"
                   >
                     {copiedId === activeStory.id ? (
                       <Check className="w-3.5 h-3.5 text-[#14533C]" />
                     ) : (
-                      <Copy className="w-3.5 h-3.5" />
+                      <Download className="w-3.5 h-3.5" />
                     )}
-                    <span>{copiedId === activeStory.id ? 'نُسخت القصة' : 'نسخ'}</span>
+                    <span>{copiedId === activeStory.id ? 'حُفظت الصورة' : 'حفظ كصورة'}</span>
                   </button>
 
                   <button

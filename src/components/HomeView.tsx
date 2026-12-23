@@ -1,11 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   MapPin,
   Navigation,
   CloudRain,
   Volume2,
   VolumeX,
-  Copy,
+  Download,
   Check,
   ChevronLeft,
   Calendar,
@@ -72,6 +72,18 @@ import { VerseVideoPlayer } from './VerseVideoPlayer';
 import { NightBlessingsTimeline } from './NightBlessingsTimeline';
 import { TimeOfDayHorizonBanner } from './TimeOfDayHorizonBanner';
 import { DailySoulPulse } from './DailySoulPulse';
+import { saveCardAsImage } from '../utils/saveCardImage';
+import { YA_STOP_AUDIO_EVENT, stopAllAppAudio } from '../utils/audioSpeech';
+
+function formatLiveDHMS(targetDate: Date, now: Date): { d: number; h: number; m: number; s: number } {
+  const diff = Math.max(0, targetDate.getTime() - now.getTime());
+  const totalSec = Math.floor(diff / 1000);
+  const d = Math.floor(totalSec / 86400);
+  const h = Math.floor((totalSec % 86400) / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return { d, h, m, s };
+}
 
 interface HomeViewProps {
   now: Date;
@@ -90,6 +102,8 @@ interface HomeViewProps {
   onSetPrayerStatus: (prayer: Exclude<PrayerKey, 'sunrise'>, status: PrayerLogStatus) => void;
   onOpenSerenity: () => void;
   onOpenSettings: () => void;
+  isBadgeNew?: (id: string) => boolean;
+  onMarkBadgeSeen?: (id: string) => void;
   onNavigate: (
     route: AppRoute,
     options?: {
@@ -123,6 +137,8 @@ export function HomeView({
   onSetPrayerStatus,
   onOpenSerenity,
   onOpenSettings,
+  isBadgeNew,
+  onMarkBadgeSeen,
   onNavigate,
 }: HomeViewProps) {
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'loading' | 'error'>('idle');
@@ -130,6 +146,9 @@ export function HomeView({
   const [rainActive, setRainActive] = useState(false);
   const [rainAudioOn, setRainAudioOn] = useState(false);
   const [rainVolume, setRainVolume] = useState(0.75);
+  const rainSectionRef = useRef<HTMLElement | null>(null);
+  const rainManualMutedRef = useRef(false);
+  const userInteractedRef = useRef(false);
   const [activeRainDuaIdx, setActiveRainDuaIdx] = useState(0);
   const [nafahaIdx, setNafahaIdx] = useState(() => Math.floor(Date.now() / (5 * 60 * 60 * 1000)) % QURANIC_NAFAHAT.length);
   const [activeHeartId, setActiveHeartId] = useState<string>(HEART_STATES[0].id);
@@ -141,6 +160,22 @@ export function HomeView({
   const upcomingOccasions = getUpcomingOccasions(now, hijriOffset);
   const nextOccasion = upcomingOccasions[0];
   const nextFasting = getNextFastingDays(now, hijriOffset)[0];
+
+  // Compute the most recent passed prayer (الصلاة الفائتة)
+  const fardTimesToday = FARD_PRAYERS.map((k) => ({
+    key: k,
+    name: PRAYER_LABELS[k],
+    time: todayTimes[k],
+  }));
+  const passedToday = fardTimesToday.filter((p) => p.time.getTime() <= now.getTime());
+  const prevPrayer =
+    passedToday.length > 0
+      ? passedToday[passedToday.length - 1]
+      : {
+          key: 'isha' as Exclude<PrayerKey, 'sunrise'>,
+          name: PRAYER_LABELS.isha,
+          time: new Date(todayTimes.isha.getTime() - 24 * 3600 * 1000),
+        };
 
   // Contextual worship suggestion based strictly on exact astronomical prayer times
   const nowMs = now.getTime();
@@ -215,16 +250,60 @@ export function HomeView({
   }
 
   useEffect(() => {
+    const onStopOther = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source === 'rain') return;
+      stopGentleRain();
+      setRainAudioOn(false);
+    };
+    const markInteract = () => {
+      userInteractedRef.current = true;
+    };
+    window.addEventListener(YA_STOP_AUDIO_EVENT, onStopOther);
+    window.addEventListener('pointerdown', markInteract, { passive: true, once: true });
     return () => {
+      window.removeEventListener(YA_STOP_AUDIO_EVENT, onStopOther);
       stopGentleRain();
     };
   }, []);
 
+  // Auto-play gentle rain audio when user scrolls into the Rain Dua section, pause when scrolled away
+  useEffect(() => {
+    const el = rainSectionRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.45) {
+          setRainActive(true);
+          if (!rainManualMutedRef.current && userInteractedRef.current && !globalAudioPlaying) {
+            unlockAudioEngine();
+            const targetVol = rainVolume <= 0.02 ? 0.6 : rainVolume;
+            const ok = startGentleRain(targetVol);
+            if (ok) setRainAudioOn(true);
+          }
+        } else if (!entry.isIntersecting || entry.intersectionRatio < 0.15) {
+          setRainActive(false);
+          stopGentleRain();
+          setRainAudioOn(false);
+        }
+      },
+      { threshold: [0, 0.15, 0.45, 0.7] }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [globalAudioPlaying, rainVolume]);
+
   const toggleRainAudio = () => {
+    userInteractedRef.current = true;
     if (rainAudioOn) {
+      rainManualMutedRef.current = true;
       stopGentleRain();
       setRainAudioOn(false);
     } else {
+      rainManualMutedRef.current = false;
+      stopAllAppAudio('rain');
       unlockAudioEngine();
       const targetVol = rainVolume <= 0.02 ? 0.7 : rainVolume;
       if (rainVolume <= 0.02) setRainVolume(targetVol);
@@ -262,11 +341,21 @@ export function HomeView({
     );
   };
 
-  const handleCopy = (text: string, id: string) => {
-    navigator.clipboard?.writeText(text).catch(() => undefined);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1800);
+  const handleSaveImage = async (text: string, source: string, title: string, id: string) => {
+    const ok = await saveCardAsImage({
+      text,
+      source,
+      title,
+      filename: `yaqeen-${id}.png`,
+    });
+    if (ok) {
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1800);
+    }
   };
+
+  const checkNew = (id: string) =>
+    isBadgeNew ? isBadgeNew(id) : NEW_NAV_BADGES.has(id);
 
   return (
     <div className="space-y-10 sm:space-y-12 animate-fade-in">
@@ -286,6 +375,56 @@ export function HomeView({
         onOpenSerenity={onOpenSerenity}
         onNavigate={onNavigate}
       />
+
+      {/* Sticky Medium Prayer Bar above Large Prayer Times Card */}
+      <section className="sticky top-[68px] z-20 rounded-2xl bg-gradient-to-l from-[#0E3B2B] via-[#14533C] to-[#1A513E] text-white border border-[#E2C27A]/40 shadow-lg px-4 py-3 sm:px-6 sm:py-3.5">
+        <div className="grid grid-cols-3 items-center gap-2 text-center">
+          {/* Right (RTL): الصلاة الفائتة */}
+          <div className="text-right">
+            <p className="text-[10px] sm:text-xs text-white/75">الصلاة الفائتة</p>
+            <p className="text-xs sm:text-sm font-semibold text-white truncate">
+              {prevPrayer.name} ·{' '}
+              <span className="tabular-nums text-[#E2C27A]">{formatTimeAr(prevPrayer.time)}</span>
+            </p>
+          </div>
+
+          {/* Center: التاريخ الهجري */}
+          <div className="px-1 border-x border-white/15">
+            <p className="text-[10px] sm:text-xs text-white/75">التاريخ الهجري</p>
+            <p className="text-[11px] sm:text-sm font-semibold text-[#FBF6EA] truncate">
+              {formatHijriAr(hijriToday)}
+            </p>
+          </div>
+
+          {/* Left (RTL): الصلاة القادمة الساعة كام */}
+          <div className="text-left">
+            <p className="text-[10px] sm:text-xs text-white/75">موعد القادمة</p>
+            <p className="text-xs sm:text-sm font-semibold tabular-nums text-[#9DE4C7]">
+              {formatTimeAr(nextPrayer.time)}
+            </p>
+          </div>
+        </div>
+
+        {/* Bottom line inside medium sticky bar: Next prayer name + ticking countdown */}
+        <div className="mt-2.5 pt-2 border-t border-white/15 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs sm:text-sm">
+            <span className="text-white/80">الصلاة القادمة:</span>
+            <span className="font-bold text-[#E2C27A]">
+              {nextPrayer.name}
+              {nextPrayer.isTomorrow ? ' (غداً)' : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] text-white/75 hidden sm:inline">متبقي على الأذان</span>
+            <span
+              dir="ltr"
+              className="font-mono text-sm sm:text-base font-bold tracking-wider bg-black/25 px-2.5 py-0.5 rounded-lg text-white tabular-nums"
+            >
+              {formatCountdown(nextPrayer.remainingMs)}
+            </span>
+          </div>
+        </div>
+      </section>
 
       {/* Primary Hero Split: Live Prayer Times (replaces Kaaba image) + Animated Quran Verse Video */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
@@ -370,34 +509,7 @@ export function HomeView({
               </div>
             )}
 
-            {/* Next Prayer Countdown Focal Area */}
-            <div className="mt-6 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-              <div>
-                <p className="text-xs text-[#6B6E68] dark:text-[#9CA5A0]">
-                  الصلاة القادمة {nextPrayer.isTomorrow ? '(غداً)' : ''}
-                </p>
-                <div className="mt-1 flex items-baseline gap-3">
-                  <span className="text-3xl sm:text-4xl font-semibold text-[#14533C] dark:text-[#66C7A3]">
-                    {nextPrayer.name}
-                  </span>
-                  <span className="text-lg font-medium text-[#575A55] dark:text-[#B4B9B3] tabular-nums">
-                    {formatTimeAr(nextPrayer.time)}
-                  </span>
-                </div>
-              </div>
-
-              <div className="sm:text-left">
-                <p className="text-xs text-[#6B6E68] dark:text-[#9CA5A0]">المتبقي على الأذان</p>
-                <div
-                  dir="ltr"
-                  className="mt-1 text-3xl sm:text-4xl font-semibold tracking-tight text-[#181A18] dark:text-[#F2EFE9] tabular-nums"
-                >
-                  {formatCountdown(nextPrayer.remainingMs)}
-                </div>
-              </div>
-            </div>
-
-            {/* Subtle Progress Track */}
+            {/* Subtle Progress Track (Next prayer name & countdown moved to sticky medium bar above) */}
             <div className="mt-5 h-1.5 w-full rounded-full bg-[#ECE8E0] dark:bg-white/10 overflow-hidden">
               <div
                 className="h-full rounded-full bg-[#14533C] dark:bg-[#5DC69F] transition-all duration-300"
@@ -541,20 +653,28 @@ export function HomeView({
           <div className="inline-flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-[#E2C27A]" />
             <span className="text-xs font-semibold text-[#E2C27A]">نفحات قرآنية · تتجدد كل ٥ ساعات</span>
-            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#E2C27A] text-[#0D211B]">NEW</span>
+            {checkNew('nafahat-card') && (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#E2C27A] text-[#0D211B]">NEW</span>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => handleCopy(`${currentNafaha.text} (${currentNafaha.source})`, 'nafaha')}
+              onClick={() => {
+                onMarkBadgeSeen?.('nafahat-card');
+                void handleSaveImage(currentNafaha.text, currentNafaha.source, 'نفحات قرآنية', 'nafaha');
+              }}
               className="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-lg bg-white/12 hover:bg-white/20 transition-colors"
             >
-              {copiedId === 'nafaha' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-              <span>{copiedId === 'nafaha' ? 'نُسخت' : 'نسخ'}</span>
+              {copiedId === 'nafaha' ? <Check className="w-3 h-3" /> : <Download className="w-3 h-3" />}
+              <span>{copiedId === 'nafaha' ? 'حُفظت' : 'حفظ كصورة'}</span>
             </button>
             <button
               type="button"
-              onClick={() => setNafahaIdx((i) => (i + 1) % QURANIC_NAFAHAT.length)}
+              onClick={() => {
+                onMarkBadgeSeen?.('nafahat-card');
+                setNafahaIdx((i) => (i + 1) % QURANIC_NAFAHAT.length);
+              }}
               className="text-[11px] px-2.5 py-1 rounded-lg bg-[#E2C27A] text-[#0D211B] font-semibold hover:bg-[#ecd399] transition-colors"
             >
               نفحة أخرى
@@ -669,35 +789,52 @@ export function HomeView({
         </div>
       </section>
 
-      {/* Auto-updating Upcoming Occasion & Fasting Strip */}
+      {/* Auto-updating Standalone Upcoming Occasion (Live D:H:M:S) & Fasting Strip */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {nextOccasion && (
-          <button
-            type="button"
-            onClick={() => onNavigate('calendar', { calendarTab: 'occasions' })}
-            className="text-right rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-5 hover:border-[#14533C]/40 dark:hover:border-[#5DC69F]/40 transition-colors flex items-center justify-between gap-4"
-          >
-            <div>
-              <p className="text-xs text-[#9A7B3E] dark:text-[#E2C27A] font-medium">
-                المناسبة القادمة · {nextOccasion.hijriLabel}
-              </p>
-              <h2 className="mt-1 text-lg font-semibold text-[#181A18] dark:text-[#F2EFE9]">
-                {nextOccasion.title}
-              </h2>
-              <p className="mt-1 text-xs text-[#6B6E68] dark:text-[#9CA5A0] tabular-nums">
-                {nextOccasion.daysUntil === 0
-                  ? 'اليوم'
-                  : `متبقي ${nextOccasion.daysUntil} ${nextOccasion.daysUntil <= 10 && nextOccasion.daysUntil >= 3 ? 'أيام' : 'يوماً'}`}
-              </p>
-            </div>
-            <ChevronLeft className="w-5 h-5 text-[#8E928C] shrink-0" />
-          </button>
-        )}
+        {nextOccasion && (() => {
+          const cd = formatLiveDHMS(nextOccasion.gregorianDate, now);
+          const pad2 = (n: number) => String(n).padStart(2, '0');
+          return (
+            <button
+              type="button"
+              onClick={() => onNavigate('occasions')}
+              className="text-right rounded-2xl bg-gradient-to-l from-[#0E3B2B] via-[#14533C] to-[#1A4E3C] text-white border border-[#E2C27A]/40 p-5 hover:brightness-105 transition-all flex flex-col justify-between gap-3"
+            >
+              <div className="flex items-start justify-between gap-3 w-full">
+                <div>
+                  <p className="text-[11px] text-[#F6DF9F] font-semibold">
+                    المناسبة القادمة · {nextOccasion.hijriLabel}
+                  </p>
+                  <h2 className="mt-1 text-lg font-bold text-white">
+                    {nextOccasion.title}
+                  </h2>
+                </div>
+                <ChevronLeft className="w-5 h-5 text-[#E2C27A] shrink-0 mt-1" />
+              </div>
+
+              <div className="grid grid-cols-4 gap-2 text-center pt-1" dir="ltr">
+                {[
+                  { label: 'يوم', val: String(cd.d) },
+                  { label: 'ساعة', val: pad2(cd.h) },
+                  { label: 'دقيقة', val: pad2(cd.m) },
+                  { label: 'ثانية', val: pad2(cd.s) },
+                ].map((u) => (
+                  <div key={u.label} className="rounded-xl bg-black/25 border border-white/15 py-1.5 px-1">
+                    <div className="font-mono text-base sm:text-lg font-bold text-[#F6DF9F] tabular-nums leading-tight">
+                      {u.val}
+                    </div>
+                    <div className="text-[10px] text-white/75">{u.label}</div>
+                  </div>
+                ))}
+              </div>
+            </button>
+          );
+        })()}
 
         {nextFasting && (
           <button
             type="button"
-            onClick={() => onNavigate('calendar', { calendarTab: 'occasions' })}
+            onClick={() => onNavigate('calendar', { calendarTab: 'calendar' })}
             className="text-right rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-5 hover:border-[#14533C]/40 dark:hover:border-[#5DC69F]/40 transition-colors flex items-center justify-between gap-4"
           >
             <div>
@@ -722,7 +859,10 @@ export function HomeView({
       </section>
 
       {/* Atmospheric Rain Dua Section — "اللهم صيباً نافعاً" */}
-      <section className="relative overflow-hidden rounded-2xl border border-[#181A18]/10 dark:border-white/10 bg-[#13202A]">
+      <section
+        ref={rainSectionRef}
+        className="relative overflow-hidden rounded-2xl border border-[#181A18]/10 dark:border-white/10 bg-[#13202A]"
+      >
         <img
           src="/src/assets/images/rain_dua_window_1797793092561.jpg"
           alt="نافذة تطل على فناء أندلسي وقت هطول المطر"
@@ -829,18 +969,25 @@ export function HomeView({
               ))}
               <button
                 type="button"
-                onClick={() => handleCopy(RAIN_DUAS[activeRainDuaIdx].arabic, 'rain-dua')}
+                onClick={() =>
+                  void handleSaveImage(
+                    RAIN_DUAS[activeRainDuaIdx].arabic,
+                    `${RAIN_DUAS[activeRainDuaIdx].title} · ${RAIN_DUAS[activeRainDuaIdx].source}`,
+                    'أدعية المطر والغيث',
+                    'rain-dua'
+                  )
+                }
                 className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors mr-auto"
               >
                 {copiedId === 'rain-dua' ? (
                   <>
                     <Check className="w-3.5 h-3.5" />
-                    <span>تم النسخ</span>
+                    <span>تم الحفظ</span>
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5" />
-                    <span>نسخ الدعاء</span>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>حفظ كصورة</span>
                   </>
                 )}
               </button>
@@ -865,52 +1012,83 @@ export function HomeView({
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {[
             {
+              badgeId: 'listen',
+              title: 'استمع للقرآن الكريم',
+              desc: 'جميع قراء مصر والسعودية والشيخ محمد عبادة (المصحف كاملاً ١١٤ سورة) بتشغيل صوتي فوري.',
+              icon: Radio,
+              isNew: checkNew('listen'),
+              action: () => onNavigate('listen'),
+            },
+            {
+              badgeId: 'occasions',
+              title: 'المناسبات القادمة',
+              desc: 'قسم مستقل للمناسبات الإسلامية باليوم والساعة والدقيقة والثانية مع ضبط فرق الرؤية حسب بلدك أو يدوياً.',
+              icon: Calendar,
+              isNew: checkNew('occasions'),
+              action: () => onNavigate('occasions'),
+            },
+            {
+              badgeId: 'sunnah',
+              title: 'كتب السنن النبوية (التسعة)',
+              desc: 'البخاري، مسلم، أبي داوود، الترمذي، النسائي، ابن ماجه، مالك، أحمد، والدارمي مع إحصائيات وفهرس القراءة.',
+              icon: BookOpen,
+              isNew: checkNew('sunnah'),
+              action: () => onNavigate('sunnah'),
+            },
+            {
+              badgeId: 'nawawi',
               title: 'الأربعين النووية',
               desc: 'نصّ الأحاديث النبوية مع شرحها وترجمة راويها، والاستماع الصوتي وروابط الشرح المرئي في تصميم مريح للقراءة.',
               icon: BookOpen,
-              isNew: true,
+              isNew: checkNew('nawawi'),
               action: () => onNavigate('nawawi'),
             },
             {
+              badgeId: 'learn',
               title: 'تعلم القرآن الكريم',
               desc: 'خطط تعلم وحفظ القرآن الكريم بتتبع التقدم ومواضيع القرآن الكريم المرتّبة.',
               icon: BookOpen,
-              isNew: true,
+              isNew: checkNew('learn'),
               action: () => onNavigate('learn'),
             },
             {
+              badgeId: 'tools',
               title: 'أدوات القرآن والمعرفة',
               desc: 'اختبار الحفظ، تعليم القرآن للأطفال، فتاوى وأحكام، إحصائيات القرآن، قواعد التجويد، سجدات التلاوة، ودعاء ختم القرآن.',
               icon: Sparkles,
-              isNew: true,
+              isNew: checkNew('tools'),
               action: () => onNavigate('tools'),
             },
             {
+              badgeId: 'quran-quiz',
               title: 'اختبر معلوماتك في القرآن الكريم',
               desc: 'اختبار تفاعلي من ٥ إلى ٥٠ سؤالاً متجدداً بمستويات سهل ومتوسط وصعب مع الرقم المرجعي لكل سؤال.',
               icon: Trophy,
-              isNew: true,
+              isNew: checkNew('quran-quiz'),
               action: () => onNavigate('quran-quiz'),
             },
             {
+              badgeId: 'deceased',
               title: 'الدعاء للمتوفي والصدقة الجارية',
               desc: 'أنشئ بطاقة صدقة جارية للمتوفي مع أدعية وختمة قرآن وصورة اختيارية جاهزة للمشاركة والنشر.',
               icon: Heart,
-              isNew: true,
+              isNew: checkNew('deceased'),
               action: () => onNavigate('deceased'),
             },
             {
+              badgeId: 'widget',
               title: 'ويدجت يقين للشاشة',
               desc: 'معاينة ويدجت آيات وأدعية وأذكار متجددة مع إمكانية تثبيت ويدجت مصغّر عائم وطريقة إضافته للشاشة الرئيسية.',
               icon: Star,
-              isNew: true,
+              isNew: checkNew('widget'),
               action: () => onNavigate('widget'),
             },
             {
+              badgeId: 'settings',
               title: 'الإعدادات والتنبيهات',
               desc: 'تفعيل صوت الأذان واختيار المؤذن، تذكير «صلِّ على محمد ﷺ»، الاستغفار، النفحات القرآنية كل ٥ ساعات، والتحديثات.',
               icon: Settings,
-              isNew: NEW_NAV_BADGES.has('settings'),
+              isNew: checkNew('settings'),
               action: onOpenSettings,
             },
             {
@@ -944,9 +1122,9 @@ export function HomeView({
               action: () => onNavigate('ramadan-quiz'),
             },
             {
-              title: 'الأذان والإقامة ودعاء ما بعد الأذان',
-              desc: 'استمع للأذان بصوت الحرم المكي والمدني والقاهرة والفجر، مع ألفاظ الإقامة وما يقوله السامع والدعاء المأثور.',
-              icon: Volume2,
+              title: 'تعليم الصلاة والطهارة الشامل',
+              desc: 'ألفاظ الأذان والإقامة وردّ السامع والدعاء المأثور بعد الأذان مكتوبةً، ضمن دليل الصلاة والطهارة الكامل.',
+              icon: Compass,
               action: () => onNavigate('prayer-guide', { prayerGuideTab: 'adhan' }),
             },
             {
@@ -956,7 +1134,7 @@ export function HomeView({
               action: () => onNavigate('khatmah'),
             },
             {
-              title: 'تعليم الصلاة الشامل',
+              title: 'صفة الصلاة والوضوء خطوة بخطوة',
               desc: 'صفة الصلاة خطوة بخطوة، الصلوات الخمس وأوقات النهي، الوضوء والتيمم والغسل والمسح على الخفين، المسافر والمريض، الجماعة والمسبوق، التوبة، الجنازة، العيدين، الوتر، الاستخارة، الكسوف، الاستسقاء.',
               icon: Compass,
               action: () => onNavigate('prayer-guide', { prayerGuideTab: 'steps' }),
@@ -1069,7 +1247,12 @@ export function HomeView({
               <button
                 key={item.title}
                 type="button"
-                onClick={item.action}
+                onClick={() => {
+                  if ('badgeId' in item && typeof item.badgeId === 'string') {
+                    onMarkBadgeSeen?.(item.badgeId);
+                  }
+                  item.action();
+                }}
                 className="group text-right rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 hover:border-[#14533C]/40 dark:hover:border-[#5DC69F]/40 transition-colors flex flex-col justify-between"
               >
                 <div>

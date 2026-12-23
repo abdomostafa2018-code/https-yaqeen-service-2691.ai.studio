@@ -112,24 +112,27 @@ export function NightBlessingsTimeline({ now, todayTimes }: NightBlessingsTimeli
           <div className="h-full w-1/2 rounded-r-full bg-[#254E40]/35 dark:bg-[#2F6A55]/45" title="النصف الأول من الليل" />
           <div className="h-full w-1/6 bg-[#254E40]/60 dark:bg-[#3A8469]/65" title="بعد منتصف الليل" />
           <div className="h-full w-1/3 rounded-l-full bg-[#14533C] dark:bg-[#5DC69F]/85" title="الثلث الأخير من الليل" />
-          {isNightNow ? (
-            <div
-              className="absolute -top-6 flex flex-col items-center pointer-events-none transition-all duration-500 z-10"
-              style={{ right: `calc(${Math.max(4, Math.min(96, nightProgressPct))}% - 18px)` }}
-              title="موقع الوقت الآن"
-            >
-              <span className="px-1.5 py-0.5 rounded bg-[#D4B46E] text-[#171207] text-[10px] font-bold leading-none shadow-md whitespace-nowrap">
-                الآن
-              </span>
-              <span
-                className="w-0 h-0 border-l-[6px] border-r-[6px] border-t-[8px] border-l-transparent border-r-transparent border-t-[#D4B46E]"
-                aria-hidden="true"
-              />
-              <span className="w-1 h-5 rounded-full bg-[#D4B46E] ring-2 ring-white dark:ring-[#0B110F] shadow" />
-            </div>
-          ) : (
-            <div className="absolute -top-6 right-1 flex items-center gap-1 text-[10px] font-semibold text-[#9A7B3E] dark:text-[#E2C27A]">
-              <span>▾ يبدأ المؤشر مع دخول المغرب ({formatTimeAr(new Date(nightStartMs))})</span>
+          <div
+            className="absolute -top-7 flex flex-col items-center pointer-events-none transition-all duration-500 z-10"
+            style={{
+              right: isNightNow
+                ? `calc(${Math.max(4, Math.min(96, nightProgressPct))}% - 20px)`
+                : 'calc(4% - 20px)',
+            }}
+            title={isNightNow ? 'موقع الوقت الآن' : 'نقطة البداية عند أذان المغرب'}
+          >
+            <span className="px-2 py-0.5 rounded bg-[#D4B46E] text-[#171207] text-[10px] font-bold leading-none shadow-md whitespace-nowrap">
+              {isNightNow ? 'الآن' : 'المغرب'}
+            </span>
+            <span
+              className="w-0 h-0 border-l-[6px] border-r-[6px] border-t-[9px] border-l-transparent border-r-transparent border-t-[#D4B46E] drop-shadow"
+              aria-hidden="true"
+            />
+            <span className={`w-1.5 h-5 rounded-full shadow ring-2 ring-white dark:ring-[#0B110F] ${isNightNow ? 'bg-[#D4B46E]' : 'bg-[#D4B46E]/80'}`} />
+          </div>
+          {!isNightNow && (
+            <div className="absolute -top-6 left-1 text-[10px] font-medium text-[#9A7B3E] dark:text-[#E2C27A] pointer-events-none">
+              يتحرّك السهم تلقائياً بعد المغرب ({formatTimeAr(new Date(nightStartMs))})
             </div>
           )}
         </div>

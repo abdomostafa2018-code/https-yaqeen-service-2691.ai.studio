@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Trophy, Flame, Check, Copy, BookOpen, ShieldCheck, AlertTriangle } from 'lucide-react';
+import { Trophy, Flame, Check, Download, BookOpen, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { toArabicIndic } from '../data/quranData';
 import { KhatmahPlannerPanel, loadKhatmahState, type KhatmahState } from './KhatmahPlannerPanel';
+import { saveCardAsImage } from '../utils/saveCardImage';
 
 const TOTAL_PAGES = 604;
 
@@ -74,10 +75,18 @@ export function KhatmahChallengePanel({ onJumpToMushaf }: KhatmahChallengePanelP
     setSnapshot(fresh);
     const pages = Math.min(TOTAL_PAGES, Math.max(0, fresh.currentPage - 1));
     const sharePct = Math.round((pages / TOTAL_PAGES) * 100);
-    const text = `تحدي الختمة في يقين 📖\nأنجزت ${toArabicIndic(pages)} من ${toArabicIndic(TOTAL_PAGES)} صفحة (${toArabicIndic(sharePct)}٪) — سلسلة الالتزام: ${toArabicIndic(fresh.streakDays)} يوم.\nنسأل الله الثبات والقبول.`;
-    navigator.clipboard?.writeText(text).catch(() => undefined);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    const text = `تحدي الختمة في يقين\nأنجزت ${toArabicIndic(pages)} من ${toArabicIndic(TOTAL_PAGES)} صفحة (${toArabicIndic(sharePct)}٪)\nسلسلة الالتزام: ${toArabicIndic(fresh.streakDays)} يوم\n\nنسأل الله الثبات والقبول`;
+    void saveCardAsImage({
+      title: 'تحدي الختمة القرآنية',
+      text,
+      source: 'يقين · متابعة الختمة اليومية',
+      filename: 'yaqeen-khatmah-progress',
+    }).then((ok) => {
+      if (ok) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }
+    });
   };
 
   return (
@@ -99,8 +108,8 @@ export function KhatmahChallengePanel({ onJumpToMushaf }: KhatmahChallengePanelP
           onClick={handleShare}
           className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#14533C] text-white text-xs font-medium hover:bg-[#0f422f] self-start sm:self-auto shrink-0"
         >
-          {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-          <span>{copied ? 'تم نسخ التقدم!' : 'مشاركة تقدمي'}</span>
+          {copied ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
+          <span>{copied ? 'تم حفظ الصورة!' : 'حفظ تقدمي كصورة'}</span>
         </button>
       </div>
 

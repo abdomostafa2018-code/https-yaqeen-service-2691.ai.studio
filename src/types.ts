@@ -22,7 +22,11 @@ export type AppRoute =
   | 'sitemap'
   | 'privacy'
   | 'terms'
-  | 'settings';
+  | 'settings'
+  | 'listen'
+  | 'occasions'
+  | 'sunnah'
+  | 'contact';
 
 export type HabitsSubTab = 'prayers' | 'habits' | 'friday' | 'journal' | 'zakat';
 export type CalendarSubTab = 'calendar' | 'occasions' | 'imams' | 'ten-promised';
@@ -141,12 +145,21 @@ export interface NotificationSettings {
   soundEnabled: boolean;
   // Adhan audio & prayer alerts
   adhanAutoPlay: boolean;
-  adhanVoiceId: 'makkah' | 'madinah' | 'egypt' | 'fajr-alafasy';
+  adhanVoiceId:
+    | 'makkah'
+    | 'madinah'
+    | 'egypt'
+    | 'fajr-alafasy'
+    | 'qatami'
+    | 'hamathani'
+    | 'imadi'
+    | 'slimane';
   adhanUseSpecialFajr: boolean;
   adhanVolume: number; // 0..1
   postAdhanDuaEnabled: boolean;
   prayersEnabled: Record<Exclude<PrayerKey, 'sunrise'>, boolean>;
   prayerLeadMinutes: number; // 0, 5, 10, 15
+  tenMinReminderEnabled?: boolean; // extra "اقتربت الصلاة — متبقي ١٠ دقائق" alert
   // Salawat 'ala Muhammad & Dhikr reminders
   salawatEnabled: boolean;
   salawatIntervalMinutes: number; // 15, 30, 60, 120
@@ -188,6 +201,10 @@ export interface ActiveToast {
   title: string;
   body: string;
   timestamp: number;
+  kind?: 'adhan' | 'salawat' | 'istighfar' | 'nafaha' | 'adhkar' | 'wird' | 'general';
+  voiceId?: NotificationSettings['adhanVoiceId'];
+  label?: string;
+  isFajr?: boolean;
 }
 
 export interface ReciterInfo {

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Send, Sparkles, Copy, Check, RotateCcw, AlertCircle, WifiOff } from 'lucide-react';
+import { Send, Sparkles, Download, Check, RotateCcw, AlertCircle, WifiOff } from 'lucide-react';
 import { useOnlineStatus } from '../hooks/usePWAInstall';
+import { saveCardAsImage } from '../utils/saveCardImage';
 
 interface ChatMessage {
   id: string;
@@ -233,10 +234,17 @@ export function AskYaqeenAIView() {
     }
   };
 
-  const handleCopy = (text: string, id: string) => {
-    navigator.clipboard?.writeText(text).catch(() => undefined);
-    setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1600);
+  const handleSaveImage = async (text: string, id: string) => {
+    const ok = await saveCardAsImage({
+      title: 'اسأل يقين',
+      text,
+      source: 'إجابة محفوظة من يقين',
+      filename: `yaqeen-answer-${id}`,
+    });
+    if (ok) {
+      setCopiedId(id);
+      setTimeout(() => setCopiedId(null), 1600);
+    }
   };
 
   return (
@@ -336,11 +344,11 @@ export function AskYaqeenAIView() {
                       )}
                       <button
                         type="button"
-                        onClick={() => handleCopy(m.text, m.id)}
+                        onClick={() => void handleSaveImage(m.text, m.id)}
                         className="inline-flex items-center gap-1 text-[11px] text-[#6B6E68] dark:text-[#9CA5A0] hover:text-[#14533C] dark:hover:text-[#66C7A3]"
                       >
-                        {copiedId === m.id ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                        <span>{copiedId === m.id ? 'نُسخت الإجابة' : 'نسخ الإجابة'}</span>
+                        {copiedId === m.id ? <Check className="w-3 h-3 text-[#14533C]" /> : <Download className="w-3 h-3" />}
+                        <span>{copiedId === m.id ? 'تم حفظ الصورة' : 'حفظ كصورة'}</span>
                       </button>
                     </div>
                   )}

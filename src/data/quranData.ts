@@ -347,7 +347,7 @@ export const RECITERS: ReciterInfo[] = [
     style: 'حفص عن عاصم · تجويد وتعليم',
     riwayah: 'حفص عن عاصم',
     country: 'سوريا',
-    serverBaseUrl: 'https://server8.mp3quran.net/ayman/',
+    serverBaseUrl: 'https://cdn.mp3quran.net/audio/ayman-rushdi-swaid/r1/',
     everyAyahFolder: 'Ayman_Sowaid_64kbps',
     source: 'curated',
   },
@@ -361,9 +361,8 @@ export function resolveRealSurahNumber(surahNumber: number): number {
 export function buildSurahAudioUrl(reciter: ReciterInfo, surahNumber: number): string {
   const realNum = resolveRealSurahNumber(surahNumber);
   const padded = String(realNum).padStart(3, '0');
-  const base = reciter.serverBaseUrl.endsWith('/')
-    ? reciter.serverBaseUrl
-    : `${reciter.serverBaseUrl}/`;
+  const rawBase = reciter.serverBaseUrl.trim().replace(/^http:\/\//i, 'https://');
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
   return `${base}${padded}.mp3`;
 }
 
@@ -500,7 +499,8 @@ export async function fetchAllReciters(forceRefresh = false): Promise<{
       const baseName = rec.name.trim();
       const riwayahLabel = m.name?.trim() || 'حفص عن عاصم';
       const displayName = moshafs.length > 1 && idx > 0 ? `${baseName} (${riwayahLabel})` : baseName;
-      const serverUrl = m.server.endsWith('/') ? m.server : `${m.server}/`;
+      const normalizedServer = m.server.trim().replace(/^http:\/\//i, 'https://');
+      const serverUrl = normalizedServer.endsWith('/') ? normalizedServer : `${normalizedServer}/`;
 
       parsed.push({
         id: `mp3q-${rec.id}-${m.id}`,
@@ -974,7 +974,7 @@ export interface FeaturedVerseItem {
 export const FEATURED_VERSES: FeaturedVerseItem[] = [
   {
     id: 'v1',
-    text: 'أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ',
+    text: 'الَّذِينَ آمَنُوا وَتَطْمَئِنُّ قُلُوبُهُمْ بِذِكْرِ اللَّهِ ۗ أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ',
     source: 'سورة الرعد · الآية ٢٨',
     theme: 'الطمأنينة',
     bgType: 'dawn',
@@ -1001,7 +1001,7 @@ export const FEATURED_VERSES: FeaturedVerseItem[] = [
   },
   {
     id: 'v4',
-    text: 'وَمَنْ يَتَوَكَّلْ عَلَى اللَّهِ فَهُوَ حَسْبُهُ',
+    text: 'وَيَرْزُقْهُ مِنْ حَيْثُ لَا يَحْتَسِبُ ۚ وَمَنْ يَتَوَكَّلْ عَلَى اللَّهِ فَهُوَ حَسْبُهُ ۚ إِنَّ اللَّهَ بَالِغُ أَمْرِهِ ۚ قَدْ جَعَلَ اللَّهُ لِكُلِّ شَيْءٍ قَدْرًا',
     source: 'سورة الطلاق · الآية ٣',
     theme: 'التوكل',
     bgType: 'rain',
@@ -1010,7 +1010,7 @@ export const FEATURED_VERSES: FeaturedVerseItem[] = [
   },
   {
     id: 'v5',
-    text: 'وَإِذَا سَأَلَكَ عِبَادِي عَنِّي فَإِنِّي قَرِيبٌ ۖ أُجِيبُ دَعْوَةَ الدَّاعِ إِذَا دَعَانِ',
+    text: 'وَإِذَا سَأَلَكَ عِبَادِي عَنِّي فَإِنِّي قَرِيبٌ ۖ أُجِيبُ دَعْوَةَ الدَّاعِ إِذَا دَعَانِ ۖ فَلْيَسْتَجِيبُوا لِي وَلْيُؤْمِنُوا بِي لَعَلَّهُمْ يَرْشُدُونَ',
     source: 'سورة البقرة · الآية ١٨٦',
     theme: 'الدعاء',
     bgType: 'dawn',
@@ -1019,12 +1019,12 @@ export const FEATURED_VERSES: FeaturedVerseItem[] = [
   },
   {
     id: 'v6',
-    text: 'لَا يُكَلِّفُ اللَّهُ نَفْسًا إِلَّا وُسْعَهَا',
-    source: 'سورة البقرة · الآية ٢٨٦',
-    theme: 'الرحمة',
+    text: 'رَبَّنَا لَا تُزِغْ قُلُوبَنَا بَعْدَ إِذْ هَدَيْتَنَا وَهَبْ لَنَا مِنْ لَدُنْكَ رَحْمَةً ۚ إِنَّكَ أَنْتَ الْوَهَّابُ',
+    source: 'سورة آل عمران · الآية ٨',
+    theme: 'الثبات والرحمة',
     bgType: 'emerald',
-    surahNumber: 2,
-    ayahNumbers: [286],
+    surahNumber: 3,
+    ayahNumbers: [8],
   },
 ];
 

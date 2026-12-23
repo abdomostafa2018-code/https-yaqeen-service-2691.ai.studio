@@ -10,7 +10,6 @@ import {
   VolumeX,
   Upload,
   X,
-  Copy,
   BookOpen,
   Film,
   Sparkles,
@@ -26,15 +25,17 @@ import {
 import { fetchSingleSurahFull, getSurahFromDb } from '../utils/quranDb';
 import {
   analyzeAudioBufferTiming,
-  computeAyahSlotProgress,
   drawAnimatedVerseLines,
   drawAudioWaveBars,
-  fetchAcousticTimingForUrls,
+  fetchPerAyahAcousticProfiles,
   fitWrappedVerseToBox,
   mapAudioProgressToSpeechProgress,
+  mapSingleAyahToGlobalProgress,
+  splitVerseIntoAyahTexts,
   type AcousticTimingProfile,
   type VerseMotionStyle,
 } from '../utils/verseCanvasMotion';
+import { speakArabicMale, toAudioProxyUrl } from '../utils/audioSpeech';
 import { SCENE_IMAGES } from './VerseVideoPlayer';
 import {
   CARD_ART_LIBRARY,
@@ -46,6 +47,7 @@ import {
   type VideoSceneEntry,
 } from '../utils/cardArtLibrary';
 import { CardArtThumbnail } from './CardArtThumbnail';
+import { saveCardAsImage } from '../utils/saveCardImage';
 
 const MOTION_STYLES: { id: VerseMotionStyle; label: string }[] = [
   { id: 'karaoke', label: 'تظليل متدرّج' },
@@ -61,46 +63,57 @@ const GREETING_CARD_PRESETS: {
   source: string;
   bgId: string;
   theme: ColorThemeId;
+  surahNumber?: number;
+  ayahNumbers?: number[];
+  customAudioUrl?: string;
 }[] = [
   {
     id: 'greet-fitr',
     label: 'عيد الفطر',
-    text: 'تقبّل الله منّا ومنكم صالح الأعمال، وكل عامٍ وأنتم وأحبابكم بخيرٍ وبركةٍ وطمأنينةٍ وسلام. عيد فطرٍ سعيد ومبارك.',
+    text: 'اللَّهُ أَكْبَرُ اللَّهُ أَكْبَرُ لَا إِلَٰهَ إِلَّا اللَّهُ، وَاللَّهُ أَكْبَرُ اللَّهُ أَكْبَرُ وَلِلَّهِ الْحَمْدُ.',
     source: 'عيد الفطر المبارك · تقبّل الله طاعاتكم',
     bgId: 'eid-fitr-floral-img',
     theme: 'classic-gold',
+    customAudioUrl: 'https://archive.org/download/eid-takbeerat/EidTakbeerat.mp3',
   },
   {
     id: 'greet-adha',
     label: 'عيد الأضحى',
-    text: 'كل عامٍ وأنتم إلى الله أقرب، وتقبّل الله من الحجاج حجّهم ومنّا ومنكم الأضحية والطاعات. عيد أضحى مبارك وسعيد.',
+    text: 'اللَّهُ أَكْبَرُ كَبِيرًا وَالْحَمْدُ لِلَّهِ كَثِيرًا وَسُبْحَانَ اللَّهِ بُكْرَةً وَأَصِيلًا.',
     source: 'عيد الأضحى المبارك · أعاده الله عليكم بالخير',
     bgId: 'eid-adha-court-img',
     theme: 'classic-gold',
+    customAudioUrl: 'https://archive.org/download/eid-takbeerat/EidTakbeerat.mp3',
   },
   {
     id: 'greet-ramadan',
     label: 'رمضان مبارك',
-    text: 'مبارك عليكم شهر رمضان الكريم، جعله الله شهر رحمةٍ ومغفرةٍ وعتقٍ من النار، وأعاننا وإياكم على الصيام والقيام والقرآن.',
-    source: 'رمضان كريم · كل عام وأنتم بخير',
+    text: 'يَا أَيُّهَا الَّذِينَ آمَنُوا كُتِبَ عَلَيْكُمُ الصِّيَامُ كَمَا كُتِبَ عَلَى الَّذِينَ مِن قَبْلِكُمْ لَعَلَّكُمْ تَتَّقُونَ',
+    source: 'رمضان كريم · سورة البقرة ١٨٣',
     bgId: 'ramadan-crescent-img',
     theme: 'classic-gold',
+    surahNumber: 2,
+    ayahNumbers: [183],
   },
   {
     id: 'greet-ramadan-fanoos',
-    label: 'أجواء السحور',
-    text: 'اللَّهُمَّ بَلِّغْنَا رَمَضَانَ وَأَعِنَّا فِيهِ عَلَى الصِّيَامِ وَالْقِيَامِ وَتِلَاوَةِ الْقُرْآنِ.',
-    source: 'رمضان مبارك · تقبّل الله منّا ومنكم',
+    label: 'ليلة القدر',
+    text: 'إِنَّا أَنزَلْنَاهُ فِي لَيْلَةِ الْقَدْرِ ۝ وَمَا أَدْرَاكَ مَا لَيْلَةُ الْقَدْرِ ۝ لَيْلَةُ الْقَدْرِ خَيْرٌ مِّنْ أَلْفِ شَهْرٍ',
+    source: 'رمضان مبارك · سورة القدر ١-٣',
     bgId: 'ramadan-fanoos-img',
     theme: 'classic-gold',
+    surahNumber: 97,
+    ayahNumbers: [1, 2, 3],
   },
   {
     id: 'greet-jumuah',
     label: 'جمعة مباركة',
-    text: 'جمعةٌ طيّبةٌ مباركة، نوّر الله قلوبكم بسورة الكهف، واستجاب دعاءكم، وصلّى الله وسلّم على نبينا محمد ﷺ.',
-    source: 'يوم الجمعة المبارك',
+    text: 'إِذْ أَوَى الْفِتْيَةُ إِلَى الْكَهْفِ فَقَالُوا رَبَّنَا آتِنَا مِنْ لَدُنْكَ رَحْمَةً وَهَيِّئْ لَنَا مِنْ أَمْرِنَا رَشَدًا',
+    source: 'يوم الجمعة المبارك · سورة الكهف ١٠',
     bgId: 'olive-img',
     theme: 'classic-gold',
+    surahNumber: 18,
+    ayahNumbers: [10],
   },
 ];
 
@@ -214,6 +227,7 @@ export function CardMakerView({
   const [linkedAyahNumbers, setLinkedAyahNumbers] = useState<number[]>(
     initialPreset ? initialPreset.ayahNumbers ?? [] : defaultVerse.ayahNumbers
   );
+  const [customAudioUrl, setCustomAudioUrl] = useState<string | null>(null);
 
   // Full Quran Surah/Ayah picker state
   const [pickerSurahNum, setPickerSurahNum] = useState<number>(defaultVerse.surahNumber);
@@ -224,7 +238,7 @@ export function CardMakerView({
 
   // Visual design state
   const [aspect, setAspect] = useState<AspectPreset>('square');
-  const [bgId, setBgId] = useState<BgPresetId>('emerald-img');
+  const [bgId, setBgId] = useState<BgPresetId>('mountain-dawn-img');
   const [bgCategoryTab, setBgCategoryTab] = useState<'all' | CardBgCategory>('quran');
   const [videoCategoryTab, setVideoCategoryTab] = useState<'all' | CardBgCategory>('all');
   const [customBgName, setCustomBgName] = useState<string | null>(null);
@@ -253,14 +267,20 @@ export function CardMakerView({
   const [syncOffsetSec, setSyncOffsetSec] = useState(0); // -1.5s .. +1.5s fine-tune nudge
   const [acousticReady, setAcousticReady] = useState(false);
   const usedFallbackRef = useRef(false);
+  const usedProxyRef = useRef(false);
   const audioQueueIdxRef = useRef(0);
   audioQueueIdxRef.current = audioQueueIdx;
   const linkedAyahCountRef = useRef(1);
   linkedAyahCountRef.current = Math.max(1, linkedAyahNumbers.length);
-  const acousticProfileRef = useRef<AcousticTimingProfile | null>(null);
+  const perAyahProfilesRef = useRef<(AcousticTimingProfile | null)[]>([]);
   const smoothedEnergyRef = useRef(0);
   const syncOffsetRef = useRef(0);
   syncOffsetRef.current = syncOffsetSec;
+  const speechProgressRef = useRef(0);
+  const speechBoundarySeenRef = useRef(false);
+  const speechStartedAtRef = useRef<number | null>(null);
+  const speechEstimatedSecRef = useRef(8);
+  const speechActiveRef = useRef(false);
 
   // Animation preview / Video export state
   const [isAnimating, setIsAnimating] = useState(false);
@@ -270,7 +290,8 @@ export function CardMakerView({
   const [copied, setCopied] = useState(false);
   const [imgsReadyTick, setImgsReadyTick] = useState(0);
 
-  const hasLinkedAudio = linkedSurahNum !== null && linkedAyahNumbers.length > 0;
+  const hasLinkedAudio =
+    (linkedSurahNum !== null && linkedAyahNumbers.length > 0) || Boolean(customAudioUrl);
   const pickerSurahMeta = useMemo(
     () => SURAH_AUDIO_LIST.find((s) => s.number === pickerSurahNum) ?? SURAH_AUDIO_LIST[0],
     [pickerSurahNum]
@@ -284,6 +305,7 @@ export function CardMakerView({
     const hasVerse = Boolean(initialPreset.surahNumber && initialPreset.ayahNumbers?.length);
     setLinkedSurahNum(hasVerse ? initialPreset.surahNumber! : null);
     setLinkedAyahNumbers(hasVerse ? initialPreset.ayahNumbers! : []);
+    setCustomAudioUrl(null);
     if (hasVerse) {
       setPickerSurahNum(initialPreset.surahNumber!);
       setPickerAyahFrom(initialPreset.ayahNumbers![0]);
@@ -303,21 +325,25 @@ export function CardMakerView({
     }
   }, []);
 
-  // Pre-analyze real MP3 speech energy/pauses for exact voice-locked preview highlights
+  // Pre-analyze each ayah's real MP3 speech energy/pauses independently for exact word-for-word highlights
   useEffect(() => {
     let cancelled = false;
-    acousticProfileRef.current = null;
+    perAyahProfilesRef.current = [];
     setAcousticReady(false);
-    if (!hasLinkedAudio || linkedSurahNum === null) return;
+    if (!hasLinkedAudio) return;
 
-    const urls = linkedAyahNumbers
-      .map((n) => buildAyahAudioUrl(activeReciter, linkedSurahNum, n, false))
-      .filter((u): u is string => Boolean(u));
+    const urls = customAudioUrl
+      ? [customAudioUrl]
+      : linkedSurahNum !== null
+      ? linkedAyahNumbers
+          .map((n) => buildAyahAudioUrl(activeReciter, linkedSurahNum, n, false))
+          .filter((u): u is string => Boolean(u))
+      : [];
     if (urls.length === 0) return;
 
-    fetchAcousticTimingForUrls(urls).then((profile) => {
-      if (!cancelled && profile) {
-        acousticProfileRef.current = profile;
+    fetchPerAyahAcousticProfiles(urls).then((profiles) => {
+      if (!cancelled && profiles.some(Boolean)) {
+        perAyahProfilesRef.current = profiles;
         setAcousticReady(true);
       }
     });
@@ -325,7 +351,7 @@ export function CardMakerView({
     return () => {
       cancelled = true;
     };
-  }, [linkedSurahNum, linkedAyahNumbers, activeReciter, hasLinkedAudio]);
+  }, [linkedSurahNum, linkedAyahNumbers, activeReciter, hasLinkedAudio, customAudioUrl]);
 
   // Preload all 14 real built-in scene photographs for offline use
   useEffect(() => {
@@ -386,13 +412,99 @@ export function CardMakerView({
     if (audio) {
       audio.pause();
     }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    speechActiveRef.current = false;
+    speechBoundarySeenRef.current = false;
+    speechStartedAtRef.current = null;
+    speechProgressRef.current = 0;
     setIsAudioPlaying(false);
+  };
+
+  const speakExactText = (spokenText: string) => {
+    const cleaned = spokenText.replace(/[﴿﴾«»]/g, ' ').trim();
+    if (!cleaned) return;
+    speechEstimatedSecRef.current = Math.max(3, cleaned.length / 12.5);
+    speechProgressRef.current = 0;
+    speechBoundarySeenRef.current = false;
+    speechStartedAtRef.current = performance.now();
+    speechActiveRef.current = true;
+    const utter = speakArabicMale(cleaned, {
+      rate: 0.88,
+      pitch: 0.88,
+      volume: Math.max(0.1, Math.min(1, volume)),
+      onStart: () => {
+        speechStartedAtRef.current = performance.now();
+        speechActiveRef.current = true;
+        setIsAudioPlaying(true);
+      },
+      onBoundary: (charIdx, charLen) => {
+        speechBoundarySeenRef.current = true;
+        if (cleaned.length > 0 && typeof charIdx === 'number') {
+          const ratio = Math.min(1, Math.max(0, (charIdx + (charLen || 0)) / cleaned.length));
+          speechProgressRef.current = Math.max(speechProgressRef.current, ratio);
+        }
+      },
+      onEnd: () => {
+        speechProgressRef.current = 1;
+        speechActiveRef.current = false;
+        speechStartedAtRef.current = null;
+        setIsAudioPlaying(false);
+      },
+      onError: () => {
+        speechActiveRef.current = false;
+        speechStartedAtRef.current = null;
+        setIsAudioPlaying(false);
+      },
+    });
+    if (!utter) {
+      speechActiveRef.current = false;
+      speechStartedAtRef.current = null;
+      setIsAudioPlaying(false);
+      setAudioError('لا يتوفر صوت رجالي مُثبّت على جهازك للنصوص الحرة (نمنع الصوت النسائي تلقائياً). اختر آية قرآنية لسماع صوت المقرئ الحقيقي.');
+    }
+  };
+
+  const playCustomAudio = (rawUrl: string, useProxy = false) => {
+    const audio = audioRef.current;
+    if (!audio || !rawUrl) return;
+    usedFallbackRef.current = false;
+    usedProxyRef.current = useProxy;
+    audioQueueIdxRef.current = 0;
+    setAudioQueueIdx(0);
+    setAudioError(null);
+    audio.pause();
+    audio.volume = Math.max(0, Math.min(1, volume));
+    audio.muted = volume <= 0.001;
+    audio.src = useProxy ? toAudioProxyUrl(rawUrl) : rawUrl;
+    try {
+      audio.currentTime = 0;
+    } catch {
+      // ignore if metadata not yet loaded
+    }
+    audio.load();
+    audio
+      .play()
+      .then(() => {
+        setIsAudioPlaying(true);
+      })
+      .catch((err) => {
+        if (err?.name === 'AbortError') return;
+        if (!useProxy) {
+          playCustomAudio(rawUrl, true);
+          return;
+        }
+        setIsAudioPlaying(false);
+        setAudioError('تعذّر تشغيل المقطع الصوتي الآن (تأكد من الاتصال بالإنترنت).');
+      });
   };
 
   const playQueueAyah = (
     index: number,
     useFallback = false,
-    override?: { surahNumber: number; ayahNumbers: number[] }
+    override?: { surahNumber: number; ayahNumbers: number[] },
+    useProxy = false
   ) => {
     const targetSurah = override ? override.surahNumber : linkedSurahNum;
     const targetAyahs = override ? override.ayahNumbers : linkedAyahNumbers;
@@ -404,17 +516,19 @@ export function CardMakerView({
       return;
     }
 
-    const url = buildAyahAudioUrl(activeReciter, targetSurah, ayahNum, useFallback);
-    if (!url) {
+    const rawUrl = buildAyahAudioUrl(activeReciter, targetSurah, ayahNum, useFallback);
+    if (!rawUrl) {
       setAudioError('هذا القارئ لا يدعم تشغيل الآيات المنفردة — اختر قارئاً آخر.');
       setIsAudioPlaying(false);
       return;
     }
+    const url = useProxy ? toAudioProxyUrl(rawUrl) : rawUrl;
 
     const audio = audioRef.current;
     if (!audio) return;
 
     usedFallbackRef.current = useFallback;
+    usedProxyRef.current = useProxy;
     audioQueueIdxRef.current = index;
     setAudioQueueIdx(index);
     setAudioError(null);
@@ -436,8 +550,12 @@ export function CardMakerView({
       })
       .catch((err) => {
         if (err?.name === 'AbortError') return;
+        if (!useProxy) {
+          playQueueAyah(index, useFallback, override, true);
+          return;
+        }
         if (!useFallback && activeReciter.everyAyahFallbackFolder) {
-          playQueueAyah(index, true, override);
+          playQueueAyah(index, true, override, false);
           return;
         }
         setIsAudioPlaying(false);
@@ -451,9 +569,14 @@ export function CardMakerView({
     if (!audio) return;
 
     const onEnded = () => {
+      if (customAudioUrl) {
+        setIsAudioPlaying(false);
+        setAudioQueueIdx(0);
+        return;
+      }
       const nextIdx = audioQueueIdx + 1;
       if (nextIdx < linkedAyahNumbers.length) {
-        playQueueAyah(nextIdx, false);
+        playQueueAyah(nextIdx, false, undefined, false);
       } else {
         setIsAudioPlaying(false);
         setAudioQueueIdx(0);
@@ -461,12 +584,25 @@ export function CardMakerView({
     };
 
     const onErr = () => {
+      if (customAudioUrl) {
+        if (!usedProxyRef.current) {
+          playCustomAudio(customAudioUrl, true);
+          return;
+        }
+        setIsAudioPlaying(false);
+        setAudioError('تعذّر تحميل الصوت الآن — تأكد من الاتصال بالإنترنت.');
+        return;
+      }
+      if (!usedProxyRef.current) {
+        playQueueAyah(audioQueueIdx, usedFallbackRef.current, undefined, true);
+        return;
+      }
       if (!usedFallbackRef.current && activeReciter.everyAyahFallbackFolder) {
-        playQueueAyah(audioQueueIdx, true);
+        playQueueAyah(audioQueueIdx, true, undefined, false);
         return;
       }
       setIsAudioPlaying(false);
-      setAudioError('تعذّر تحميل التلاوة الصوتية لهذا القارئ الآن.');
+      setAudioError('تعذّر تحميل التلاوة الصوتية لهذا القارئ الآن — جرّب قارئاً آخر أو تأكد من الاتصال بالإنترنت.');
     };
 
     audio.addEventListener('ended', onEnded);
@@ -475,7 +611,7 @@ export function CardMakerView({
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('error', onErr);
     };
-  }, [audioQueueIdx, linkedAyahNumbers, linkedSurahNum, activeReciter]);
+  }, [audioQueueIdx, linkedAyahNumbers, linkedSurahNum, activeReciter, customAudioUrl]);
 
   // Keep audio element volume synchronized with the real slider
   useEffect(() => {
@@ -487,29 +623,38 @@ export function CardMakerView({
 
   // Restart audio cleanly if user switches reciter while playing
   useEffect(() => {
-    if (isAudioPlaying && hasLinkedAudio) {
+    if (isAudioPlaying && !customAudioUrl && linkedSurahNum !== null && linkedAyahNumbers.length > 0) {
       playQueueAyah(0, false);
     }
   }, [activeReciter.id]);
 
   const handleToggleAudioPreview = () => {
-    if (!hasLinkedAudio) {
-      setAudioError('اختر آية من القائمة الجاهزة أو من المصحف أعلاه لتشغيل التلاوة.');
-      return;
-    }
     if (isAudioPlaying) {
       stopPreviewAudio();
       setIsAnimating(false);
-    } else {
-      setAudioEnabled(true);
+      return;
+    }
+    setAudioEnabled(true);
+    setAudioError(null);
+    setIsAnimating(true);
+    if (customAudioUrl) {
       audioQueueIdxRef.current = 0;
       setAudioQueueIdx(0);
       smoothedEnergyRef.current = 0;
       if (canvasRef.current) {
         drawFrame(canvasRef.current, 0, 0, true, 0);
       }
-      setIsAnimating(true);
+      playCustomAudio(customAudioUrl);
+    } else if (hasLinkedAudio) {
+      audioQueueIdxRef.current = 0;
+      setAudioQueueIdx(0);
+      smoothedEnergyRef.current = 0;
+      if (canvasRef.current) {
+        drawFrame(canvasRef.current, 0, 0, true, 0);
+      }
       playQueueAyah(0, false);
+    } else if (text.trim()) {
+      speakExactText(text);
     }
   };
 
@@ -546,6 +691,7 @@ export function CardMakerView({
       setSource(srcLabel);
       setLinkedSurahNum(pickerSurahNum);
       setLinkedAyahNumbers(chosen.map((a) => a.numberInSurah));
+      setCustomAudioUrl(null);
       setAudioQueueIdx(0);
       setAudioError(null);
       setStatusMessage('تم تحميل الآية وربطها بصوت المقرئ!');
@@ -596,11 +742,21 @@ export function CardMakerView({
     }
   };
 
-  const handleCopyText = () => {
-    const full = source.trim() ? `${text}\n— ${source}` : text;
-    navigator.clipboard?.writeText(full).catch(() => undefined);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+  const handleSaveBrandedImage = async () => {
+    const ok = await saveCardAsImage({
+      title: 'يقين',
+      text,
+      source: source.trim() || undefined,
+      filename: 'yaqeen-card-text',
+    });
+    if (ok) {
+      setCopied(true);
+      setStatusMessage('تم حفظ البطاقة كصورة بشعار يقين!');
+      setTimeout(() => {
+        setCopied(false);
+        setStatusMessage(null);
+      }, 2200);
+    }
   };
 
   // Canvas drawing engine
@@ -970,35 +1126,42 @@ export function CardMakerView({
       const audioReady =
         isAudioPlaying &&
         audio &&
+        !audio.paused &&
+        audio.currentTime > 0.01 &&
         audio.readyState >= 2 &&
         Number.isFinite(audio.duration) &&
         audio.duration > 0;
 
       if (audioReady) {
-        const ayahParts = text.split(/[۝﴿]/).map((s) => s.trim()).filter((s) => s.length > 2);
-        const ayahTexts =
-          ayahParts.length === linkedAyahCountRef.current
-            ? ayahParts
-            : Array.from({ length: linkedAyahCountRef.current }, () => text);
+        const ayahTexts = customAudioUrl
+          ? [text]
+          : splitVerseIntoAyahTexts(text, linkedAyahCountRef.current);
 
         const safeCurrentTime = Math.max(0, Math.min(audio.duration, audio.currentTime || 0));
-        const rawAudioNorm = computeAyahSlotProgress(
-          audioQueueIdxRef.current,
-          safeCurrentTime / audio.duration,
+        const mapped = mapSingleAyahToGlobalProgress({
+          ayahIndex: customAudioUrl ? 0 : audioQueueIdxRef.current,
+          ayahCurrentTime: safeCurrentTime,
+          ayahDuration: audio.duration,
           ayahTexts,
-          acousticProfileRef.current
-        );
-        const mapped = mapAudioProgressToSpeechProgress(
-          rawAudioNorm,
-          acousticProfileRef.current,
-          syncOffsetRef.current,
-          audio.duration * linkedAyahCountRef.current
-        );
+          ayahProfile: perAyahProfilesRef.current[customAudioUrl ? 0 : audioQueueIdxRef.current] ?? null,
+          syncOffsetSec: syncOffsetRef.current,
+        });
         pNorm = mapped.speechProgress;
         targetEnergy =
           mapped.envelopeEnergy !== null
             ? mapped.envelopeEnergy
             : 0.38 + 0.3 * Math.abs(Math.sin(sec * 3.8)) * Math.abs(Math.cos(sec * 1.9));
+      } else if (speechActiveRef.current) {
+        // Track male speechSynthesis STRICTLY by onboundary; only estimate if browser hasn't fired onboundary after 0.6s
+        const elapsedSpoken =
+          speechStartedAtRef.current !== null ? (now - speechStartedAtRef.current) / 1000 : 0;
+        const estRatio = Math.min(0.98, elapsedSpoken / Math.max(2, speechEstimatedSecRef.current));
+        if (speechBoundarySeenRef.current) {
+          pNorm = speechProgressRef.current;
+        } else {
+          pNorm = elapsedSpoken > 0.6 ? estRatio : 0;
+        }
+        targetEnergy = 0.36 + 0.25 * Math.abs(Math.sin(sec * 4.1));
       }
 
       smoothedEnergyRef.current += (targetEnergy - smoothedEnergyRef.current) * 0.18;
@@ -1055,26 +1218,42 @@ export function CardMakerView({
   const loadRecitationAudioBuffer = async (
     ctx: AudioContext
   ): Promise<{ buffer: AudioBuffer; ayahDurations: number[] } | null> => {
-    if (!hasLinkedAudio || linkedSurahNum === null) return null;
+    if (!hasLinkedAudio) return null;
 
+    if (customAudioUrl) {
+      for (const candidate of [customAudioUrl, toAudioProxyUrl(customAudioUrl)]) {
+        try {
+          const res = await fetch(candidate, { mode: 'cors' });
+          if (res.ok) {
+            const raw = await res.arrayBuffer();
+            const buf = await ctx.decodeAudioData(raw.slice(0));
+            return { buffer: buf, ayahDurations: [buf.duration] };
+          }
+        } catch {
+          // try proxy
+        }
+      }
+      return null;
+    }
+
+    if (linkedSurahNum === null) return null;
     const decoded: AudioBuffer[] = [];
     for (const ayahNum of linkedAyahNumbers) {
       const primaryUrl = buildAyahAudioUrl(activeReciter, linkedSurahNum, ayahNum, false);
       const fallbackUrl = buildAyahAudioUrl(activeReciter, linkedSurahNum, ayahNum, true);
+      const candidates = [
+        ...(primaryUrl ? [primaryUrl, toAudioProxyUrl(primaryUrl)] : []),
+        ...(fallbackUrl && fallbackUrl !== primaryUrl ? [fallbackUrl, toAudioProxyUrl(fallbackUrl)] : []),
+      ];
       let raw: ArrayBuffer | null = null;
 
-      if (primaryUrl) {
+      for (const candidate of candidates) {
         try {
-          const res = await fetch(primaryUrl, { mode: 'cors' });
-          if (res.ok) raw = await res.arrayBuffer();
-        } catch {
-          raw = null;
-        }
-      }
-      if (!raw && fallbackUrl && fallbackUrl !== primaryUrl) {
-        try {
-          const res = await fetch(fallbackUrl, { mode: 'cors' });
-          if (res.ok) raw = await res.arrayBuffer();
+          const res = await fetch(candidate, { mode: 'cors' });
+          if (res.ok) {
+            raw = await res.arrayBuffer();
+            break;
+          }
         } catch {
           raw = null;
         }
@@ -1343,7 +1522,7 @@ export function CardMakerView({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                disabled={isRecording || !hasLinkedAudio}
+                disabled={isRecording || !text.trim()}
                 onClick={handleToggleAudioPreview}
                 className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium transition-colors disabled:opacity-45 ${
                   isAudioPlaying
@@ -1352,7 +1531,13 @@ export function CardMakerView({
                 }`}
               >
                 {isAudioPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                <span>{isAudioPlaying ? 'إيقاف صوت الآية' : 'تشغيل الآية مع الحركة'}</span>
+                <span>
+                  {isAudioPlaying
+                    ? 'إيقاف الصوت'
+                    : hasLinkedAudio
+                    ? 'تشغيل الآية مع الحركة'
+                    : 'تشغيل نطق النص مع الحركة'}
+                </span>
               </button>
             </div>
 
@@ -1529,6 +1714,7 @@ export function CardMakerView({
                     setSource(v.source);
                     setLinkedSurahNum(v.surahNumber);
                     setLinkedAyahNumbers(v.ayahNumbers);
+                    setCustomAudioUrl(null);
                     setPickerSurahNum(v.surahNumber);
                     setPickerAyahFrom(v.ayahNumbers[0]);
                     setPickerAyahTo(v.ayahNumbers[v.ayahNumbers.length - 1]);
@@ -1603,25 +1789,67 @@ export function CardMakerView({
                       audioQueueIdxRef.current = 0;
                       setAudioQueueIdx(0);
 
-                      // Always link and play reciter audio automatically on ANY category/theme (including Ramadan & Eid)
-                      const verse = FEATURED_VERSES[scene.verseIndex ?? 0] ?? FEATURED_VERSES[0];
-                      setText(scene.customText ?? verse.text);
-                      setSource(scene.customSource ?? verse.source);
-                      setLinkedSurahNum(verse.surahNumber);
-                      setLinkedAyahNumbers(verse.ayahNumbers);
-                      setPickerSurahNum(verse.surahNumber);
-                      setPickerAyahFrom(verse.ayahNumbers[0]);
-                      setPickerAyahTo(verse.ayahNumbers[verse.ayahNumbers.length - 1]);
-                      setShowReciterName(true);
-                      setShowSoundwave(true);
+                      // Match audio STRICTLY to the exact text shown on screen!
+                      stopPreviewAudio();
                       setAudioEnabled(true);
                       setIsAnimating(true);
-                      playQueueAyah(0, false, {
-                        surahNumber: verse.surahNumber,
-                        ayahNumbers: verse.ayahNumbers,
-                      });
 
-                      setStatusMessage(`جارٍ تشغيل فيديو «${scene.label}» بالصوت — يمكنك تعديل النص أو التحميل بالأسفل.`);
+                      if (scene.customAudioUrl) {
+                        setText(scene.customText ?? '');
+                        setSource(scene.customSource ?? '');
+                        setLinkedSurahNum(null);
+                        setLinkedAyahNumbers([]);
+                        setCustomAudioUrl(scene.customAudioUrl);
+                        setShowReciterName(false);
+                        setShowSoundwave(true);
+                        playCustomAudio(scene.customAudioUrl);
+                        setStatusMessage(`جارٍ تشغيل فيديو «${scene.label}» بصوت رجالي حقيقي.`);
+                      } else if (scene.surahNumber && scene.ayahNumbers?.length) {
+                        setText(scene.customText ?? '');
+                        setSource(scene.customSource ?? '');
+                        setLinkedSurahNum(scene.surahNumber);
+                        setLinkedAyahNumbers(scene.ayahNumbers);
+                        setCustomAudioUrl(null);
+                        setPickerSurahNum(scene.surahNumber);
+                        setPickerAyahFrom(scene.ayahNumbers[0]);
+                        setPickerAyahTo(scene.ayahNumbers[scene.ayahNumbers.length - 1]);
+                        setShowReciterName(true);
+                        setShowSoundwave(true);
+                        playQueueAyah(0, false, {
+                          surahNumber: scene.surahNumber,
+                          ayahNumbers: scene.ayahNumbers,
+                        });
+                        setStatusMessage(`جارٍ تشغيل فيديو «${scene.label}» بصوت المقرئ.`);
+                      } else if (scene.customText) {
+                        // Custom text scene fallback
+                        setText(scene.customText);
+                        setSource(scene.customSource ?? '');
+                        setLinkedSurahNum(null);
+                        setLinkedAyahNumbers([]);
+                        setCustomAudioUrl(null);
+                        setShowReciterName(false);
+                        setShowSoundwave(true);
+                        speakExactText(scene.customText);
+                        setStatusMessage(`جارٍ تشغيل فيديو «${scene.label}» بنطق النص المكتوب بالصوت.`);
+                      } else {
+                        // Pure Quranic scene: play the EXACT verse recitation by the chosen reciter
+                        const verse = FEATURED_VERSES[scene.verseIndex ?? 0] ?? FEATURED_VERSES[0];
+                        setText(verse.text);
+                        setSource(verse.source);
+                        setLinkedSurahNum(verse.surahNumber);
+                        setLinkedAyahNumbers(verse.ayahNumbers);
+                        setCustomAudioUrl(null);
+                        setPickerSurahNum(verse.surahNumber);
+                        setPickerAyahFrom(verse.ayahNumbers[0]);
+                        setPickerAyahTo(verse.ayahNumbers[verse.ayahNumbers.length - 1]);
+                        setShowReciterName(true);
+                        setShowSoundwave(true);
+                        playQueueAyah(0, false, {
+                          surahNumber: verse.surahNumber,
+                          ayahNumbers: verse.ayahNumbers,
+                        });
+                        setStatusMessage(`جارٍ تشغيل فيديو «${scene.label}» بصوت المقرئ.`);
+                      }
                       setTimeout(() => setStatusMessage(null), 3200);
                     }}
                     className={`group flex flex-col rounded-xl overflow-hidden border text-right transition-all bg-[#F8F6F1] dark:bg-[#0D1412] ${
@@ -1666,18 +1894,45 @@ export function CardMakerView({
                   type="button"
                   onClick={() => {
                     stopPreviewAudio();
-                    setIsAnimating(false);
                     setText(g.text);
                     setSource(g.source);
-                    setLinkedSurahNum(null);
-                    setLinkedAyahNumbers([]);
-                    setShowBismillah(false);
-                    setShowReciterName(false);
                     setBgId(g.bgId);
                     setColorTheme(g.theme);
                     setAudioError(null);
-                    setStatusMessage(`تم تجهيز بطاقة «${g.label}» — عدّل النص أو حمّلها مباشرة.`);
-                    setTimeout(() => setStatusMessage(null), 2600);
+                    setShowBismillah(false);
+                    if (g.customAudioUrl) {
+                      setLinkedSurahNum(null);
+                      setLinkedAyahNumbers([]);
+                      setCustomAudioUrl(g.customAudioUrl);
+                      setShowReciterName(false);
+                      setAudioEnabled(true);
+                      setIsAnimating(true);
+                      playCustomAudio(g.customAudioUrl);
+                      setStatusMessage(`جارٍ تشغيل بطاقة «${g.label}» بالتكبيرات بصوت رجالي حقيقي.`);
+                    } else if (g.surahNumber && g.ayahNumbers?.length) {
+                      setLinkedSurahNum(g.surahNumber);
+                      setLinkedAyahNumbers(g.ayahNumbers);
+                      setCustomAudioUrl(null);
+                      setPickerSurahNum(g.surahNumber);
+                      setPickerAyahFrom(g.ayahNumbers[0]);
+                      setPickerAyahTo(g.ayahNumbers[g.ayahNumbers.length - 1]);
+                      setShowReciterName(true);
+                      setAudioEnabled(true);
+                      setIsAnimating(true);
+                      playQueueAyah(0, false, {
+                        surahNumber: g.surahNumber,
+                        ayahNumbers: g.ayahNumbers,
+                      });
+                      setStatusMessage(`جارٍ تشغيل بطاقة «${g.label}» بصوت المقرئ.`);
+                    } else {
+                      setIsAnimating(false);
+                      setLinkedSurahNum(null);
+                      setLinkedAyahNumbers([]);
+                      setCustomAudioUrl(null);
+                      setShowReciterName(false);
+                      setStatusMessage(`تم تجهيز بطاقة «${g.label}» — عدّل النص أو حمّلها مباشرة.`);
+                    }
+                    setTimeout(() => setStatusMessage(null), 2800);
                   }}
                   className={`text-xs px-3 py-1.5 rounded-lg border transition-colors ${
                     source === g.source
@@ -1759,9 +2014,9 @@ export function CardMakerView({
 
             <div className="flex flex-wrap gap-1.5 text-[11px]">
               {([
-                { id: 'quran', label: `قرآنيات وطبيعة (${toArabicIndic(BG_COUNTS.quran)})` },
+                { id: 'quran', label: `طبيعة وبحور وجبال (${toArabicIndic(BG_COUNTS.quran)})` },
                 { id: 'ramadan', label: `رمضان (${toArabicIndic(BG_COUNTS.ramadan)})` },
-                { id: 'eid', label: `معايدة وأعياد (${toArabicIndic(BG_COUNTS.eid)})` },
+                { id: 'eid', label: `الأعياد (${toArabicIndic(BG_COUNTS.eid)})` },
                 { id: 'all', label: `الكل (${toArabicIndic(BG_COUNTS.all)})` },
               ] as { id: 'all' | CardBgCategory; label: string }[]).map((tab) => (
                 <button
@@ -1819,7 +2074,7 @@ export function CardMakerView({
                   type="button"
                   onClick={() => {
                     setCustomBgName(null);
-                    handleSelectBgPreset('emerald-img');
+                    handleSelectBgPreset('mountain-dawn-img');
                   }}
                   aria-label="إزالة الصورة المخصّصة"
                 >
@@ -2083,11 +2338,11 @@ export function CardMakerView({
 
                 <button
                   type="button"
-                  onClick={handleCopyText}
+                  onClick={() => void handleSaveBrandedImage()}
                   className="inline-flex items-center justify-center gap-1.5 px-3.5 py-3 rounded-xl border border-[#181A18]/15 dark:border-white/15 bg-white dark:bg-[#121A17] text-sm font-medium hover:bg-[#F4F1EA] dark:hover:bg-white/5 transition-colors"
-                  title="نسخ نص البطاقة"
+                  title="حفظ كصورة بشعار يقين"
                 >
-                  {copied ? <Check className="w-4 h-4 text-[#14533C]" /> : <Copy className="w-4 h-4" />}
+                  {copied ? <Check className="w-4 h-4 text-[#14533C]" /> : <Download className="w-4 h-4" />}
                 </button>
               </>
             )}
