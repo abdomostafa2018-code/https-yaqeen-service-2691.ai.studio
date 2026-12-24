@@ -204,11 +204,11 @@ export function AdhanVideoOverlay({
             : currentPhase === 'iqamah'
             ? 'إقامة الصلاة'
             : label,
-        artist: `${selectedVoice.title} · يقين`,
+        artist: `${selectedVoice.title} · يقين / Yaqeen`,
         album: 'أذان الصلاة المرئي والصوتي',
         artwork: [
-          { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
-          { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+          { src: '/pwa-192x192.png?v=2', sizes: '192x192', type: 'image/png' },
+          { src: '/pwa-512x512.png?v=2', sizes: '512x512', type: 'image/png' },
         ],
       });
       navigator.mediaSession.playbackState = playing ? 'playing' : 'paused';
@@ -697,8 +697,8 @@ export function AdhanVideoOverlay({
       <header className="relative z-10 flex items-center justify-between gap-3 px-4 sm:px-6 pt-5 pb-3">
         <div className="flex items-center gap-3 min-w-0">
           <img
-            src="/src/assets/images/yaqeen_logo_mark_1797841386479.jpg"
-            alt="يقين"
+            src="/pwa-192x192.png?v=2"
+            alt="يقين / Yaqeen"
             className="w-10 h-10 rounded-xl object-cover ring-1 ring-[#E2C27A]/60 shadow-md shrink-0"
           />
           <div className="min-w-0">

@@ -17,15 +17,35 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
 
-// Initialize Web Push VAPID keys from environment (or ephemeral in-memory keys if unset)
-const envVapidPublic = process.env.VAPID_PUBLIC_KEY?.trim();
-const envVapidPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
-const vapidSubject = process.env.VAPID_SUBJECT?.trim() || 'mailto:admin@yaqeen.app';
-const vapidKeys =
-  envVapidPublic && envVapidPrivate
-    ? { publicKey: envVapidPublic, privateKey: envVapidPrivate }
-    : webpush.generateVAPIDKeys();
-webpush.setVapidDetails(vapidSubject, vapidKeys.publicKey, vapidKeys.privateKey);
+// Initialize Web Push VAPID keys from environment without crashing if missing/invalid
+let vapidReady = false;
+let vapidPublicKey = '';
+
+function initVapid(): void {
+  const envVapidPublic = process.env.VAPID_PUBLIC_KEY?.trim() || '';
+  const envVapidPrivate = process.env.VAPID_PRIVATE_KEY?.trim() || '';
+  const vapidSubject = process.env.VAPID_SUBJECT?.trim() || 'mailto:admin@yaqeen.app';
+
+  if (!envVapidPublic || !envVapidPrivate) {
+    vapidReady = false;
+    vapidPublicKey = '';
+    console.warn('[push] VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY is missing; Web Push disabled.');
+    return;
+  }
+
+  try {
+    webpush.setVapidDetails(vapidSubject, envVapidPublic, envVapidPrivate);
+    vapidPublicKey = envVapidPublic;
+    vapidReady = true;
+  } catch (err: unknown) {
+    vapidReady = false;
+    vapidPublicKey = '';
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('[push] Invalid VAPID configuration; Web Push disabled:', msg);
+  }
+}
+
+initVapid();
 
 const ALLOWED_PUSH_HOST_SUFFIXES = [
   'fcm.googleapis.com',
@@ -292,6 +312,7 @@ async function sendWebPushPayload(
   sub: webpush.PushSubscription,
   payload: Record<string, unknown>
 ): Promise<boolean> {
+  if (!vapidReady) return false;
   try {
     await webpush.sendNotification(sub, JSON.stringify(payload), {
       TTL: 3600,
@@ -330,7 +351,11 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.get('/api/push/public-key', (_req, res) => {
-  res.json({ publicKey: vapidKeys.publicKey });
+  if (!vapidReady || !vapidPublicKey) {
+    res.status(503).json({ error: 'خدمة إشعارات الخلفية غير مفعّلة حالياً على الخادم.' });
+    return;
+  }
+  res.json({ publicKey: vapidPublicKey });
 });
 
 app.post('/api/push/subscribe', (req, res) => {
@@ -375,7 +400,45 @@ const CONTACT_RATE_MAX = 5;
 const contactRateMap = new Map<string, number[]>();
 const ALLOWED_CONTACT_TOPICS = new Set(['suggestion', 'bug', 'content', 'dua', 'other']);
 
-app.post('/api/contact', (req, res) => {
+async function sendTelegramContactNotification(entry: {
+  topic: string;
+  name: string;
+  message: string;
+  createdAt: string;
+}): Promise<void> {
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  const chatId = process.env.TELEGRAM_CHAT_ID?.trim();
+  if (!token || !chatId) return;
+
+  const text = [
+    'رسالة جديدة من موقع يقين / Yaqeen',
+    `الموضوع: ${entry.topic}`,
+    `الاسم: ${entry.name}`,
+    `التاريخ: ${entry.createdAt}`,
+    '',
+    entry.message,
+  ].join('\n');
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+      }),
+      signal: controller.signal,
+    });
+  } catch {
+    // Do not fail contact submissions if Telegram is unreachable
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+app.post('/api/contact', async (req, res) => {
   const ipRaw = (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
   const prevHits = (contactRateMap.get(ipRaw) ?? []).filter((t) => now - t < CONTACT_RATE_WINDOW_MS);
@@ -413,16 +476,18 @@ app.post('/api/contact', (req, res) => {
     if (list.length >= 1000) {
       list = list.slice(-999);
     }
-    list.push({
+    const entry = {
       id: crypto.randomUUID(),
       name: name || 'زائر',
       topic,
       message,
       createdAt: new Date(now).toISOString(),
-    });
+    };
+    list.push(entry);
     fs.writeFileSync(CONTACT_MESSAGES_FILE, JSON.stringify(list, null, 2), 'utf-8');
     prevHits.push(now);
     contactRateMap.set(ipRaw, prevHits);
+    await sendTelegramContactNotification(entry);
     res.json({ ok: true });
   } catch {
     res.status(500).json({ error: 'تعذّر حفظ الرسالة حالياً، حاول مرة أخرى لاحقاً.' });
@@ -491,7 +556,7 @@ app.post('/api/push/test', async (req, res) => {
       voiceId,
       silent,
       kind: 'adhan',
-      image: '/src/assets/images/bg_mosque_grand_1797926591526.jpg',
+      image: '/pwa-512x512.png?v=2',
       url: `/?playAdhan=${isFajr ? 'fajr' : 'dhuhr'}&voice=${voiceId}&isFajr=${isFajr ? '1' : '0'}`,
     };
   } else {
@@ -745,8 +810,39 @@ export class ErrorOverlay extends HTMLElement {}
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
+      app.use(
+        express.static(distDir, {
+          setHeaders(res, filePath) {
+            const name = path.basename(filePath).toLowerCase();
+            if (
+              name.endsWith('.html') ||
+              name === 'manifest.webmanifest' ||
+              name === 'manifest.json' ||
+              name === 'sw.js' ||
+              name === 'sw-notifications.js' ||
+              name === 'registersw.js'
+            ) {
+              res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            } else if (
+              name === 'icon.svg' ||
+              name === 'favicon.ico' ||
+              name === 'apple-touch-icon.png' ||
+              name.startsWith('pwa-')
+            ) {
+              res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+            } else if (
+              filePath.includes(`${path.sep}assets${path.sep}`) &&
+              /-[A-Za-z0-9_-]{8,}\./.test(name)
+            ) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else if (/\.(png|jpe?g|webp|svg|ico)$/i.test(name)) {
+              res.setHeader('Cache-Control', 'public, max-age=3600, must-revalidate');
+            }
+          },
+        })
+      );
       app.get(/.*/, (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }
@@ -810,7 +906,7 @@ export class ErrorOverlay extends HTMLElement {}
               voiceId: chosenVoice,
               silent: !prefs.soundEnabled,
               kind: 'adhan',
-              image: '/src/assets/images/bg_mosque_grand_1797926591526.jpg',
+              image: '/pwa-512x512.png?v=2',
               url: `/?playAdhan=${pk}&voice=${chosenVoice}&isFajr=${pk === 'fajr' ? '1' : '0'}`,
             });
           }

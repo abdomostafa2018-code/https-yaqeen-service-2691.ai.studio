@@ -14,6 +14,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'icon.svg',
+          'favicon.ico',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -21,32 +22,32 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'يقين — رفيقك اليومي في العبادة والسكينة',
-          short_name: 'يقين',
+          name: 'يقين / Yaqeen — رفيقك اليوم في الصلاه والعادات الصالحه',
+          short_name: 'يقين / Yaqeen',
           description:
-            'مواقيت الصلاة والتقويم الهجري والمصحف الكامل والتفسير والأذكار وصانع البطاقات والفيديو الديني للعمل دون إنترنت.',
+            'يقين / Yaqeen: رفيقك اليوم في الصلاه والعادات الصالحه — المصحف الكامل والتفسير الميسّر ومواقيت الصلاة والأذكار للعمل بدون إنترنت.',
           lang: 'ar',
           dir: 'rtl',
           theme_color: '#14533C',
-          background_color: '#0B110F',
+          background_color: '#F7F5EF',
           display: 'standalone',
           start_url: '/',
           scope: '/',
           icons: [
             {
-              src: '/pwa-192x192.png',
+              src: '/pwa-192x192.png?v=2',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png',
+              src: '/pwa-512x512.png?v=2',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png',
+              src: '/pwa-maskable-512x512.png?v=2',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -54,6 +55,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          cacheId: 'yaqeen-v3',
           importScripts: ['/sw-notifications.js'],
           skipWaiting: true,
           clientsClaim: true,
@@ -65,12 +67,12 @@ export default defineConfig(() => {
           runtimeCaching: [
             {
               urlPattern: /\.(?:png|jpg|jpeg|webp|gif)$/i,
-              handler: 'CacheFirst',
+              handler: 'StaleWhileRevalidate',
               options: {
-                cacheName: 'yaqeen-images-cache',
+                cacheName: 'yaqeen-images-cache-v3',
                 expiration: {
                   maxEntries: 80,
-                  maxAgeSeconds: 60 * 60 * 24 * 90,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],

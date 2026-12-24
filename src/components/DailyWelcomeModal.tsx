@@ -162,7 +162,7 @@ export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyW
         img.crossOrigin = 'anonymous';
         img.onload = () => resolve(img);
         img.onerror = () => resolve(null);
-        img.src = '/src/assets/images/yaqeen_logo_mark_1797841386479.jpg';
+        img.src = '/pwa-192x192.png?v=2';
       });
 
       if (logoImg) {
@@ -188,7 +188,7 @@ export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyW
       // Brand header
       ctx.fillStyle = '#E2C27A';
       ctx.font = 'bold 42px "IBM Plex Sans Arabic", "Tajawal", sans-serif';
-      ctx.fillText('آية ودعاء اليوم · يقين', W / 2, 290);
+      ctx.fillText('آية ودعاء اليوم · يقين / Yaqeen', W / 2, 290);
 
       // Divider
       ctx.fillStyle = 'rgba(226, 194, 122, 0.55)';
@@ -249,7 +249,7 @@ export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyW
       // Footer
       ctx.fillStyle = 'rgba(251, 246, 234, 0.72)';
       ctx.font = '500 24px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText('تطبيق يقين · صدقة جارية ورفيق العبادة اليومي', W / 2, 1255);
+      ctx.fillText('يقين / Yaqeen · رفيقك اليوم في الصلاه والعادات الصالحه', W / 2, 1255);
 
       const url = canvas.toDataURL('image/png');
       const a = document.createElement('a');
@@ -288,13 +288,13 @@ export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyW
         >
           <div className="flex items-center gap-2.5">
             <img
-              src="/src/assets/images/yaqeen_logo_mark_1797841386479.jpg"
-              alt="شعار يقين"
+              src="/pwa-192x192.png?v=2"
+              alt="شعار يقين / Yaqeen"
               className="w-10 h-10 rounded-xl object-cover ring-1 ring-[#E2C27A]/60 shadow-sm shrink-0"
             />
             <div>
               <h2 className="text-base sm:text-lg font-semibold leading-tight">آية ودعاء اليوم</h2>
-              <p className="text-[11px] text-white/80">رسالة روحية جديدة تتجدد كل يوم في يقين</p>
+              <p className="text-[11px] text-white/80">رسالة روحية جديدة تتجدد كل يوم في يقين / Yaqeen</p>
             </div>
           </div>
           <button

@@ -151,3 +151,124 @@
     animation: none !important;
   }
 }
+
+/* ==========================================================================
+   iPhone-only Safari & Home Screen Standalone / Fullscreen compatibility.
+   Strictly scoped under .is-iphone so Android remains completely unchanged.
+   ========================================================================== */
+html.is-iphone {
+  direction: rtl;
+  -webkit-text-size-adjust: 100%;
+  background-color: #F8F6F1;
+}
+
+html.is-iphone.dark {
+  background-color: #0B110F;
+}
+
+html.is-iphone body {
+  direction: rtl;
+  overflow-x: clip;
+  -webkit-overflow-scrolling: touch;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+html.is-iphone input,
+html.is-iphone textarea,
+html.is-iphone select {
+  font-size: max(16px, 1em);
+}
+
+html.is-iphone .yaqeen-splash {
+  min-height: 100dvh;
+  padding-top: max(1.5rem, env(safe-area-inset-top));
+  padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+  padding-left: max(1.25rem, env(safe-area-inset-left));
+  padding-right: max(1.25rem, env(safe-area-inset-right));
+}
+
+html.is-iphone .yaqeen-header {
+  padding-top: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+html.is-iphone .yaqeen-header-inner {
+  gap: 0.375rem;
+  padding-inline: 0.625rem;
+  min-width: 0;
+}
+
+html.is-iphone .yaqeen-header-brand {
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+html.is-iphone .yaqeen-header-logo-wrap {
+  width: 2rem;
+  height: 1.75rem;
+}
+
+html.is-iphone .yaqeen-header-logo-wrap img {
+  width: 2rem;
+  height: 2rem;
+}
+
+html.is-iphone .yaqeen-header-wordmark {
+  font-size: 0.875rem;
+  line-height: 1.1;
+}
+
+html.is-iphone .yaqeen-header-actions {
+  gap: 0.2rem;
+}
+
+html.is-iphone .yaqeen-header-actions > button {
+  width: 1.9rem;
+  height: 1.9rem;
+  min-width: 1.9rem;
+  padding-inline: 0;
+}
+
+html.is-iphone .yaqeen-sticky-back {
+  top: calc(env(safe-area-inset-top) + 74px);
+}
+
+html.is-iphone .yaqeen-main {
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+
+html.is-iphone .yaqeen-bottom-notice {
+  margin-bottom: calc(2rem + env(safe-area-inset-bottom));
+}
+
+html.is-iphone .yaqeen-bottom-bar {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+
+html.is-iphone .yaqeen-notif-drawer {
+  height: 100dvh;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+html.is-iphone-standalone .yaqeen-header-inner {
+  gap: 0.5rem;
+  padding-inline: 0.75rem;
+}
+
+html.is-iphone-standalone .yaqeen-header-actions > button {
+  width: 2.05rem;
+  height: 2.05rem;
+  min-width: 2.05rem;
+}
+
+html.is-iphone-standalone .overflow-y-auto {
+  -webkit-overflow-scrolling: touch;
+}
+

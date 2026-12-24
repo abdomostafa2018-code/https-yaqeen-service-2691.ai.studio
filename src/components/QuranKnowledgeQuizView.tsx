@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Trophy, Play, RotateCcw, CheckCircle2, XCircle, Sparkles, Award, Download } from 'lucide-react';
 import { SURAH_AUDIO_LIST, toArabicIndic } from '../data/quranData';
-import yaqeenLogoUrl from '../assets/images/yaqeen_logo_mark_1797841386479.jpg';
+const yaqeenLogoUrl = '/pwa-192x192.png?v=2';
 
 type Difficulty = 'easy' | 'medium' | 'hard';
 type QuizMode = 'mixed' | 'surah-from-clue' | 'ayah-count' | 'word-count' | 'revelation';
@@ -243,7 +243,7 @@ export function QuranKnowledgeQuizView() {
 
       ctx.fillStyle = '#9A7B3E';
       ctx.font = '600 22px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText('مسابقة اختبار المعلومات في القرآن الكريم · منصة يقين', width / 2, 342);
+      ctx.fillText('مسابقة اختبار المعلومات في القرآن الكريم · يقين / Yaqeen', width / 2, 342);
 
       // Gold divider line
       ctx.strokeStyle = '#D4B46E';
@@ -255,7 +255,7 @@ export function QuranKnowledgeQuizView() {
 
       ctx.fillStyle = '#4B514B';
       ctx.font = '500 26px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText('تشهد منصة يقين بأنّ الأخ الفاضل / الأخت الفاضلة:', width / 2, 438);
+      ctx.fillText('تشهد منصة يقين / Yaqeen بأنّ الأخ الفاضل / الأخت الفاضلة:', width / 2, 438);
 
       const displayName = participantName.trim() || 'حافظ وقارئ القرآن الكريم';
       ctx.fillStyle = '#0E3B2B';
@@ -303,7 +303,7 @@ export function QuranKnowledgeQuizView() {
 
       ctx.fillStyle = '#7E847E';
       ctx.font = '500 19px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText(`تاريخ الإصدار: ${todayStr}  ·  منصة يقين الإسلامية`, width / 2, 848);
+      ctx.fillText(`تاريخ الإصدار: ${todayStr}  ·  يقين / Yaqeen`, width / 2, 848);
 
       const dataUrl = canvas.toDataURL('image/png');
       const a = document.createElement('a');

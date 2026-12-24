@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import yaqeenLogoUrl from '../assets/images/yaqeen_logo_mark_1797841386479.jpg';
 
 interface SplashScreenProps {
   onDone: () => void;
@@ -28,41 +27,51 @@ export function SplashScreen({ onDone }: SplashScreenProps) {
   return (
     <div
       aria-label="مرحباً بك في يقين"
-      className={`fixed inset-0 z-[100] pointer-events-none flex flex-col items-center justify-center px-6 text-center transition-opacity duration-[450ms] ease-out ${
+      className={`yaqeen-splash fixed inset-0 z-[100] pointer-events-none flex flex-col items-center justify-center px-6 text-center transition-opacity duration-[450ms] ease-out ${
         fading ? 'opacity-0' : 'opacity-100'
       }`}
       style={{
-        backgroundColor: '#0C2B20',
-        backgroundImage: 'radial-gradient(circle at 50% 38%, #185A42 0%, #0E3325 48%, #081C15 100%)',
+        backgroundColor: '#F7F5EF',
       }}
     >
-      <div className="flex flex-col items-center gap-5 max-w-md">
-        <div className="p-2.5 rounded-3xl bg-white/10 ring-1 ring-[#E2C27A]/50 shadow-2xl">
+      <div className="flex flex-col items-center gap-4 max-w-md w-full">
+        <div className="relative inline-flex items-center justify-center w-44 h-32 sm:w-52 sm:h-36 overflow-hidden shrink-0">
           <img
-            src={yaqeenLogoUrl}
+            src="/assets/aistudio/1798094135503_624735d2.png"
             alt="شعار يقين"
-            className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl object-cover shadow-lg"
+            className="w-44 h-44 sm:w-52 sm:h-52 object-contain scale-[2.2] translate-y-[4%] pointer-events-none select-none"
           />
         </div>
 
-        <h1 className="text-3xl sm:text-4xl font-bold tracking-wide text-[#FBF6EA]">
-          يقين
-        </h1>
+        <div className="flex flex-col items-center gap-1.5">
+          <h1 className="font-editorial text-5xl sm:text-6xl font-bold leading-none text-[#14533C]">
+            يقين
+          </h1>
+          <p
+            dir="ltr"
+            className="text-sm sm:text-base font-medium tracking-[0.38em] text-[#9A7B3E] pl-[0.38em]"
+          >
+            YAQEEN
+          </p>
+          <p className="text-sm sm:text-base font-medium text-[#9A7B3E] mt-1">
+            رفيقك اليوم في الصلاه والعادات الصالحه
+          </p>
+        </div>
 
-        <div className="w-16 h-px bg-[#E2C27A]/60" />
+        <div className="w-16 h-px bg-[#C9A45B]/60 my-1" />
 
         <div className="space-y-2">
-          <p className="font-quran text-2xl sm:text-3xl leading-[1.9] text-[#FBF8EE]">
+          <p className="font-quran text-2xl sm:text-3xl leading-[1.9] text-[#14533C]">
             ﴿ أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ ﴾
           </p>
-          <p className="text-xs sm:text-sm font-medium text-[#E2C27A]">
+          <p className="text-xs sm:text-sm font-medium text-[#9A7B3E]">
             سورة الرعد · آية ٢٨
           </p>
         </div>
 
-        <div className="mt-4 w-32 h-1 rounded-full bg-white/12 overflow-hidden">
+        <div className="mt-3 w-32 h-1 rounded-full bg-[#14533C]/12 overflow-hidden">
           <div
-            className="h-full rounded-full bg-[#E2C27A]/90"
+            className="h-full rounded-full bg-[#C9A45B]"
             style={{ animation: 'yaqeenSplashFill 3.7s linear forwards' }}
           />
         </div>

@@ -63,7 +63,7 @@ export function WidgetShowcaseView({
           badge: 'الأذان ومواقيت الصلاة',
           text: `${nextPrayerLabel}`,
           subText: `المتبقي للأذان: ${nextPrayerCountdown}`,
-          source: 'يقين · متابعة مواقيت الصلاة والأذان',
+          source: 'يقين / Yaqeen · متابعة مواقيت الصلاة والأذان',
         }
       : tab === 'ayah'
       ? {
@@ -104,7 +104,7 @@ export function WidgetShowcaseView({
   const handleSavePreviewImage = async (e: React.MouseEvent) => {
     e.stopPropagation();
     const ok = await saveCardAsImage({
-      title: `يقين · ${activeContent.badge}`,
+      title: `يقين / Yaqeen · ${activeContent.badge}`,
       text: activeContent.subText ? `${activeContent.text}\n${activeContent.subText}` : activeContent.text,
       source: activeContent.source,
       filename: `yaqeen-widget-${tab}`,
@@ -325,7 +325,7 @@ export function StaticInfoViews({ page, onNavigate }: StaticInfoViewsProps) {
           </h1>
         </div>
         <div className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 space-y-4 text-sm text-[#4F534E] dark:text-[#C5CBC6] leading-8">
-          <p>يحترم موقع «يقين» خصوصيتك بالكامل. يتم حفظ تفضيلاتك المحلية — مثل المدينة، سجل الصلوات، المسبحة، المحادثات، وبطاقات الصدقة الجارية والصور التي تختارها — على جهازك فقط داخل مساحة التخزين المحلية للمتصفح.</p>
+          <p>يحترم موقع «يقين / Yaqeen» خصوصيتك بالكامل. يتم حفظ تفضيلاتك المحلية — مثل المدينة، سجل الصلوات، المسبحة، المحادثات، وبطاقات الصدقة الجارية والصور التي تختارها — على جهازك فقط داخل مساحة التخزين المحلية للمتصفح.</p>
           <p>لا نبيع بياناتك ولا نشاركها مع أي طرف ثالث ولا نعرض إعلانات تجارية مدفوعة.</p>
           <p>عند استخدام خدمة الموقع الجغرافي (GPS) لتحديد القبلة أو مواقيت الصلاة أو المساجد القريبة، يُستخدم الموقع مباشرةً فقط لإجراء الحساب ولا يتم تخزينه على خوادم إعلانية.</p>
         </div>
@@ -342,7 +342,7 @@ export function StaticInfoViews({ page, onNavigate }: StaticInfoViewsProps) {
         </h1>
       </div>
       <div className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 space-y-4 text-sm text-[#4F534E] dark:text-[#C5CBC6] leading-8">
-        <p>جميع أقسام موقع «يقين» متاحة مجاناً لوجه الله تعالى للعلم والعبادة والتذكير بالخير.</p>
+        <p>جميع أقسام موقع «يقين / Yaqeen» متاحة مجاناً لوجه الله تعالى للعلم والعبادة والتذكير بالخير.</p>
         <p>نحرص على تحرّي الدقة في الآيات القرآنية والأحاديث النبوية ومواقيت الصلاة الفلكية، ومع ذلك في الفتاوى الشخصية الدقيقة أو الحالات الخاصة يُرجى دائماً مراجعة دور الإفتاء المعتمدة وأهل العلم الثقات.</p>
         <p>يُمنع استخدام الموقع أو أدوات التصميم فيه لأي غرض مخالف للشرع أو يسيء للغير.</p>
       </div>

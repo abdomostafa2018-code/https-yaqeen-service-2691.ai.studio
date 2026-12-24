@@ -70,7 +70,7 @@ export function PrayerGuideView({
   const handleSaveImage = async (text: string, key: string, title: string) => {
     const ok = await saveCardAsImage({
       text,
-      source: 'دليل الصلاة والطهارة · تطبيق يقين',
+      source: 'دليل الصلاة والطهارة · يقين / Yaqeen',
       title,
       filename: `yaqeen-${key}.png`,
     });

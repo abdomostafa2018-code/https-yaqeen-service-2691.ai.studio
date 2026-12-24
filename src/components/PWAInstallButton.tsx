@@ -23,8 +23,8 @@ export function PWAInstallButton() {
         type="button"
         onClick={handleClick}
         className="inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3 rounded-lg border border-[#14533C]/35 dark:border-[#66C7A3]/40 bg-[#14533C]/8 dark:bg-[#14533C]/20 text-[#14533C] dark:text-[#66C7A3] text-xs font-medium hover:bg-[#14533C] hover:text-white transition-colors whitespace-nowrap shrink-0"
-        aria-label="تثبيت تطبيق يقين"
-        title="تثبيت يقين كتطبيق يعمل بدون إنترنت"
+        aria-label="تثبيت تطبيق يقين / Yaqeen"
+        title="تثبيت يقين / Yaqeen كتطبيق يعمل بدون إنترنت"
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
         <span className="hidden md:inline">تثبيت التطبيق</span>
@@ -46,7 +46,7 @@ export function PWAInstallButton() {
                 </span>
                 <div>
                   <h3 className="text-base font-semibold text-[#181A18] dark:text-[#F2EFE9]">
-                    تثبيت «يقين» كتطبيق
+                    تثبيت «يقين / Yaqeen» كتطبيق
                   </h3>
                   <p className="text-[11px] text-[#6B6E68] dark:text-[#9CA5A0]">
                     يشتغل على موبايلك وكمبيوترك حتى بدون نت

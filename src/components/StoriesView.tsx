@@ -114,7 +114,7 @@ export function StoriesView({ onOpenCardMaker }: StoriesViewProps) {
   };
 
   const formatStoryForShare = (story: ReligiousStory): string => {
-    return `${story.title}\n${story.source}\n\n${story.paragraphs.join('\n\n')}\n\n«${story.highlightQuote}»\n\nالدروس المستفادة:\n${story.lessons.map((l) => `• ${l}`).join('\n')}\n\n— من تطبيق يقين`;
+    return `${story.title}\n${story.source}\n\n${story.paragraphs.join('\n\n')}\n\n«${story.highlightQuote}»\n\nالدروس المستفادة:\n${story.lessons.map((l) => `• ${l}`).join('\n')}\n\n— من يقين / Yaqeen`;
   };
 
   const handleSaveStoryImage = async () => {

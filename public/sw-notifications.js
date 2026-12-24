@@ -1,4 +1,34 @@
 /* Custom Service Worker push & notification handler for Yaqeen PWA */
+const SW_CACHE_VERSION = 'yaqeen-v3';
+const LEGACY_CACHES_TO_DELETE = ['yaqeen-images-cache', 'yaqeen-images-cache-v2'];
+
+self.addEventListener('install', () => {
+  self.skipWaiting();
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter(
+              (key) =>
+                LEGACY_CACHES_TO_DELETE.includes(key) ||
+                (key.startsWith('yaqeen-precache-') && !key.includes(SW_CACHE_VERSION))
+            )
+            .map((key) => caches.delete(key))
+        );
+      } catch {
+        // ignore cache cleanup failures
+      }
+      if (self.clients && typeof self.clients.claim === 'function') {
+        await self.clients.claim();
+      }
+    })()
+  );
+});
 
 self.addEventListener('push', (event) => {
   let payload = {};
@@ -9,15 +39,15 @@ self.addEventListener('push', (event) => {
   } catch {
     try {
       payload = {
-        title: 'تذكير من يقين',
+        title: 'تذكير من يقين / Yaqeen',
         body: event.data ? event.data.text() : 'اذكر الله الآن.',
       };
     } catch {
-      payload = { title: 'تذكير من يقين', body: 'اذكر الله الآن.' };
+      payload = { title: 'تذكير من يقين / Yaqeen', body: 'اذكر الله الآن.' };
     }
   }
 
-  const title = typeof payload.title === 'string' && payload.title ? payload.title : 'يقين';
+  const title = typeof payload.title === 'string' && payload.title ? payload.title : 'يقين / Yaqeen';
   const body = typeof payload.body === 'string' && payload.body ? payload.body : '';
   const isAdhan = Boolean(payload.playAdhan);
   const silent = Boolean(payload.silent);
@@ -26,8 +56,8 @@ self.addEventListener('push', (event) => {
     body,
     dir: 'rtl',
     lang: 'ar',
-    icon: '/pwa-192x192.png',
-    badge: '/pwa-192x192.png',
+    icon: '/pwa-192x192.png?v=2',
+    badge: '/pwa-192x192.png?v=2',
     tag: typeof payload.tag === 'string' && payload.tag ? payload.tag : `yaqeen-${Date.now()}`,
     renotify: true,
     silent,

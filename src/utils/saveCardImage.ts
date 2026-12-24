@@ -1,4 +1,4 @@
-import yaqeenLogoUrl from '../assets/images/yaqeen_logo_mark_1797841386479.jpg';
+const yaqeenLogoUrl = '/pwa-192x192.png?v=2';
 
 export interface SaveCardImageOptions {
   text: string;
@@ -80,7 +80,7 @@ function sanitizeFilename(input: string): string {
 export async function saveCardAsImage({
   text,
   source,
-  title = 'يقين',
+  title = 'يقين / Yaqeen',
   subtitle,
   filename,
 }: SaveCardImageOptions): Promise<boolean> {
@@ -307,11 +307,11 @@ export async function saveCardAsImage({
     ctx.textAlign = 'right';
     ctx.font = `800 32px ${SANS_FAMILY}`;
     ctx.fillStyle = '#f3d98b';
-    ctx.fillText('يقين', brandBlockCenterX + 34, footerY - 12);
+    ctx.fillText('يقين / Yaqeen', brandBlockCenterX + 34, footerY - 12);
 
     ctx.font = `500 22px ${SANS_FAMILY}`;
     ctx.fillStyle = 'rgba(218, 236, 229, 0.8)';
-    ctx.fillText('منصة دينية إسلامية شاملة', brandBlockCenterX + 34, footerY + 20);
+    ctx.fillText('رفيقك اليوم في الصلاه والعادات الصالحه', brandBlockCenterX + 34, footerY + 20);
 
     // Subtle tagline left side inside footer
     ctx.textAlign = 'left';

@@ -3,9 +3,52 @@ import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
-// Register Service Worker quietly without triggering reload loops on startup
+// Register Service Worker with automatic update checks on reopen and an in-app update event
 try {
-  registerSW({
+  let applySWUpdate: ((reloadPage?: boolean) => Promise<void>) | null = null;
+  const dispatchUpdateAvailable = () => {
+    try {
+      window.dispatchEvent(
+        new CustomEvent('yaqeen-update-available', {
+          detail: { apply: applySWUpdate },
+        })
+      );
+    } catch {
+      // ignore
+    }
+  };
+  (window as unknown as { __yaqeenApplyUpdate?: () => Promise<void> }).__yaqeenApplyUpdate =
+    async () => {
+      try {
+        if (applySWUpdate) {
+          await applySWUpdate(true);
+          return;
+        }
+      } catch {
+        // fallback below
+      }
+      try {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter((k) => k === 'yaqeen-images-cache' || k.startsWith('workbox-precache-'))
+            .map((k) => caches.delete(k))
+        );
+      } catch {
+        // ignore
+      }
+      try {
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.update()));
+        }
+      } catch {
+        // ignore
+      }
+      window.location.reload();
+    };
+
+  applySWUpdate = registerSW({
     immediate: true,
     onOfflineReady() {
       try {
@@ -14,6 +57,9 @@ try {
         // ignore
       }
     },
+    onNeedRefresh() {
+      dispatchUpdateAvailable();
+    },
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
       const checkUpdate = () => {
@@ -21,10 +67,16 @@ try {
           registration.update().catch(() => undefined);
         }
       };
-      // Check gently every 30 minutes or when reconnecting / manually requested
+      // Check right away on reopen, when tab becomes visible again, online, or every 30 min
+      checkUpdate();
       window.setInterval(checkUpdate, 30 * 60_000);
       window.addEventListener('online', checkUpdate);
       window.addEventListener('yaqeen-check-update', checkUpdate);
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          checkUpdate();
+        }
+      });
     },
   });
 } catch {
@@ -52,5 +104,22 @@ console.error = (...args: unknown[]) => {
   }
   origConsoleError(...args);
 };
+
+// Apply iPhone-only compatibility classes without affecting Android layout or dimensions
+try {
+  const ua = navigator.userAgent || '';
+  if (/iPhone/i.test(ua)) {
+    const root = document.documentElement;
+    root.classList.add('is-iphone');
+    const isStandalone =
+      (window.navigator as unknown as { standalone?: boolean }).standalone === true ||
+      window.matchMedia('(display-mode: standalone)').matches;
+    if (isStandalone) {
+      root.classList.add('is-iphone-standalone');
+    }
+  }
+} catch {
+  // ignore
+}
 
 createRoot(document.getElementById('root')!).render(<App />);

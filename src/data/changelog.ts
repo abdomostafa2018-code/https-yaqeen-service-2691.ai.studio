@@ -1,6 +1,6 @@
-export const APP_VERSION = '3.1.0';
+export const APP_VERSION = '3.3.0';
 export const SEEN_VERSION_LS_KEY = 'yaqeen_seen_version';
-export const SEEN_SETTINGS_BADGE_LS_KEY = 'yaqeen_seen_settings_v31';
+export const SEEN_SETTINGS_BADGE_LS_KEY = 'yaqeen_seen_settings_v33';
 
 export interface ChangelogItem {
   id: string;

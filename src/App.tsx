@@ -253,6 +253,8 @@ export default function App() {
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState(false);
   const [dailyWelcomeOpen, setDailyWelcomeOpen] = useState(false);
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
+  const [updateBannerOpen, setUpdateBannerOpen] = useState(false);
+  const [updateApplying, setUpdateApplying] = useState(false);
   const [adhanVideo, setAdhanVideo] = useState<{
     open: boolean;
     label: string;
@@ -443,17 +445,19 @@ export default function App() {
     }
   }, []);
 
-  // Boot directly into the home screen without auto-opening welcome/changelog popups.
-  // Users can still open Daily Verse (header sparkle) or What's New (Settings) anytime.
+  // Show lightweight update notice for returning users when a newer version or Service Worker is ready.
+  // First-time visitors store APP_VERSION silently so no update banner appears on initial install.
   useEffect(() => {
     try {
       const seenVersion = localStorage.getItem(SEEN_VERSION_LS_KEY);
-      if (seenVersion !== APP_VERSION) {
+      if (!seenVersion) {
         localStorage.setItem(SEEN_VERSION_LS_KEY, APP_VERSION);
+      } else if (seenVersion !== APP_VERSION) {
+        setUpdateBannerOpen(true);
         if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-          const title = `تحديث جديد في يقين · إصدار ${APP_VERSION}`;
+          const title = `تحديث جديد في يقين / Yaqeen · إصدار ${APP_VERSION}`;
           const body =
-            'تحسينات في السرعة والتشغيل التلقائي والمناسبات القادمة وإشعارات شريط الموبايل.';
+            'تتوفر نسخة أحدث من يقين / Yaqeen بالهوية المحدّثة. افتح التطبيق واضغط «تحديث الآن».';
           if ('serviceWorker' in navigator) {
             navigator.serviceWorker.ready
               .then((reg) => reg.showNotification(title, { body, tag: `yaqeen-update-${APP_VERSION}` }))
@@ -466,7 +470,34 @@ export default function App() {
     } catch {
       // ignore
     }
+
+    const onUpdateAvailable = () => {
+      setUpdateBannerOpen(true);
+    };
+    window.addEventListener('yaqeen-update-available', onUpdateAvailable);
+    return () => {
+      window.removeEventListener('yaqeen-update-available', onUpdateAvailable);
+    };
   }, []);
+
+  const handleApplyAppUpdate = async () => {
+    setUpdateApplying(true);
+    try {
+      localStorage.setItem(SEEN_VERSION_LS_KEY, APP_VERSION);
+    } catch {
+      // ignore
+    }
+    try {
+      const fn = (window as unknown as { __yaqeenApplyUpdate?: () => Promise<void> }).__yaqeenApplyUpdate;
+      if (fn) {
+        await fn();
+        return;
+      }
+    } catch {
+      // fallback below
+    }
+    window.location.reload();
+  };
 
   const closeWhatsNew = () => {
     setWhatsNewOpen(false);
@@ -915,8 +946,8 @@ export default function App() {
         body,
         dir: 'rtl',
         lang: 'ar',
-        icon: '/pwa-192x192.png',
-        badge: '/pwa-192x192.png',
+        icon: '/pwa-192x192.png?v=2',
+        badge: '/pwa-192x192.png?v=2',
         tag: uniqueTag,
         renotify: true,
         silent: !notifSettings.soundEnabled,
@@ -2007,21 +2038,23 @@ export default function App() {
       )}
 
       {/* Top Navigation Bar — strict 3-zone single-line contract */}
-      <header className="sticky top-0 z-40 bg-[#F8F6F1]/92 dark:bg-[#0B110F]/92 backdrop-blur-md border-b border-[#181A18]/10 dark:border-white/10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
+      <header className="yaqeen-header sticky top-0 z-40 bg-[#F8F6F1]/92 dark:bg-[#0B110F]/92 backdrop-blur-md border-b border-[#181A18]/10 dark:border-white/10">
+        <div className="yaqeen-header-inner max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
           {/* Zone 1: Custom Yaqeen Emblem + Brand Wordmark */}
           <button
             type="button"
             onClick={() => handleNavigate('home')}
-            className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0 group"
+            className="yaqeen-header-brand inline-flex items-center gap-2 whitespace-nowrap shrink-0 group"
           >
-            <img
-              src="/src/assets/images/yaqeen_logo_mark_1797841386479.jpg"
-              alt="شعار يقين"
-              className="w-9 h-9 rounded-xl object-cover ring-1 ring-[#C9B382]/50 shadow-sm transition-transform group-hover:scale-105"
-            />
-            <span className="font-editorial text-2xl sm:text-[26px] font-bold tracking-normal text-[#14533C] dark:text-[#66C7A3]">
-              يقين
+            <span className="yaqeen-header-logo-wrap relative inline-flex items-center justify-center w-11 h-9 overflow-hidden shrink-0">
+              <img
+                src="/assets/aistudio/1798094135503_624735d2.png"
+                alt="شعار يقين"
+                className="w-11 h-11 object-contain scale-[2.2] translate-y-[4%] pointer-events-none select-none dark:brightness-[3.1] transition-transform group-hover:scale-[2.28]"
+              />
+            </span>
+            <span className="yaqeen-header-wordmark font-editorial text-lg sm:text-[22px] font-bold tracking-normal text-[#14533C] dark:text-[#66C7A3] leading-none">
+              يقين / Yaqeen
             </span>
           </button>
 
@@ -2053,7 +2086,7 @@ export default function App() {
           </nav>
 
           {/* Zone 3: Primary action + crisp search/welcome/install/theme/notification icons */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="yaqeen-header-actions flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setDailyWelcomeOpen(true)}
@@ -2259,6 +2292,49 @@ export default function App() {
         )}
       </header>
 
+      {updateBannerOpen && (
+        <div className="border-b border-[#14533C]/20 bg-[#EDF6F2]/95 dark:bg-[#10201A]/95 backdrop-blur-sm">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="flex items-start gap-2 text-[#18382C] dark:text-[#D5ECE2]">
+              <RefreshCw className="w-4 h-4 text-[#14533C] dark:text-[#66C7A3] shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-semibold">
+                  يتوفر إصدار أحدث من يقين / Yaqeen ({APP_VERSION}) بالهوية المحدّثة.
+                </p>
+                <p className="text-[11px] text-[#355549] dark:text-[#A9C9BB]">
+                  إذا بقيت أيقونة قديمة مثبتة مسبقاً على أندرويد أو آيفون فقد يتطلب تحديثها حذف الأيقونة وإعادة التثبيت لأن نظام التشغيل يعلّقها.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={updateApplying}
+                onClick={() => void handleApplyAppUpdate()}
+                className="px-3 py-1.5 rounded-lg bg-[#14533C] text-white font-semibold hover:bg-[#0f422f] transition-colors disabled:opacity-60"
+              >
+                {updateApplying ? 'جارٍ التحديث...' : 'تحديث الآن'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setUpdateBannerOpen(false);
+                  try {
+                    localStorage.setItem(SEEN_VERSION_LS_KEY, APP_VERSION);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                aria-label="إغلاق إشعار التحديث"
+                className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-[#355549] dark:text-[#A9C9BB]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {notifPermission === 'default' && !notifPromptDismissed && (
         <div className="border-b border-[#C9B382]/35 bg-[#FBF6EA]/95 dark:bg-[#151E1A]/95 backdrop-blur-sm">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
@@ -2297,13 +2373,13 @@ export default function App() {
 
       {/* Main Content */}
       <main
-        className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-9 ${
+        className={`yaqeen-main flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-9 ${
           currentTrack || radioStation ? 'pb-28' : ''
         }`}
       >
         {/* Persistent Sticky Floating Back Arrow — moves with you while scrolling */}
         {route !== 'home' && (
-          <div className="sticky top-[74px] z-30 h-0 overflow-visible pointer-events-none mb-14 sm:mb-12">
+          <div className="yaqeen-sticky-back sticky top-[74px] z-30 h-0 overflow-visible pointer-events-none mb-14 sm:mb-12">
             <button
               type="button"
               onClick={handleGoBack}
@@ -2673,17 +2749,19 @@ export default function App() {
       {/* Clean Minimal Footer */}
       <footer className="border-t border-[#181A18]/10 dark:border-white/10 py-6 mt-8">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#6B6E68] dark:text-[#9CA5A0]">
-          <div className="flex items-center gap-2.5">
-            <img
-              src="/src/assets/images/yaqeen_logo_mark_1797841386479.jpg"
-              alt="شعار يقين"
-              className="w-7 h-7 rounded-lg object-cover ring-1 ring-[#C9B382]/40"
-            />
+          <div className="flex items-center gap-2">
+            <span className="relative inline-flex items-center justify-center w-8 h-7 overflow-hidden shrink-0">
+              <img
+                src="/assets/aistudio/1798094135503_624735d2.png"
+                alt="شعار يقين / Yaqeen"
+                className="w-8 h-8 object-contain scale-[2.2] translate-y-[4%] pointer-events-none select-none dark:brightness-[3.1]"
+              />
+            </span>
             <span className="font-editorial text-base font-bold text-[#14533C] dark:text-[#66C7A3]">
-              يقين
+              يقين / Yaqeen
             </span>
             <span aria-hidden="true">·</span>
-            <span>رفيقك اليومي في الصلاة والقرآن والعادات الصالحة</span>
+            <span>رفيقك اليوم في الصلاه والعادات الصالحه</span>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
             <button type="button" onClick={() => handleNavigate('prayer-guide', { prayerGuideTab: 'steps' })} className="hover:underline">
@@ -2789,12 +2867,12 @@ export default function App() {
               تواصل معنا
             </button>
           </div>
-          <div>كل الحقوق محفوظة لموقع يقين</div>
+          <div>كل الحقوق محفوظة لموقع يقين / Yaqeen</div>
         </div>
       </footer>
 
       {/* Standalone Separated Non-Profit Charity Notice at the very bottom */}
-      <div className="max-w-4xl mx-auto px-4 sm:px-6 mt-10 mb-10">
+      <div className="yaqeen-bottom-notice max-w-4xl mx-auto px-4 sm:px-6 mt-10 mb-10">
         <div className="rounded-2xl bg-white dark:bg-[#111916] border border-[#14533C]/18 dark:border-[#66C7A3]/20 px-5 py-4 text-center text-xs sm:text-sm leading-7 text-[#3E4A44] dark:text-[#C5D1CB] shadow-sm">
           هذا الموقع لوجه الله، لا نضع إعلانات مدفوعة أو إعلانات تجارية لطرف ثالث، لا نقبل التبرعات بأي شكل من الأشكال، نرجو منكم الدعاء للقائمين على الموقع
         </div>
@@ -2802,7 +2880,7 @@ export default function App() {
 
       {/* Persistent Bottom Audio Recitation Bar */}
       {currentTrack && (
-        <div className="fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-[#101916]/95 backdrop-blur-md border-t border-[#181A18]/12 dark:border-white/12 px-4 py-3 shadow-lg">
+        <div className="yaqeen-bottom-bar fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-[#101916]/95 backdrop-blur-md border-t border-[#181A18]/12 dark:border-white/12 px-4 py-3 shadow-lg">
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center gap-3">
             <div className="flex items-center gap-2.5 w-full sm:w-auto sm:min-w-[260px]">
               {currentTrack.mode === 'ayah' && (
@@ -2934,7 +3012,7 @@ export default function App() {
 
       {/* Persistent Floating Background Radio Controller — visible while scrolling or leaving Radio page */}
       {radioStation && !currentTrack && (
-        <div className="fixed bottom-0 inset-x-0 z-40 bg-[#0E281F]/96 text-white backdrop-blur-md border-t border-[#E2C27A]/35 px-4 py-3 shadow-2xl">
+        <div className="yaqeen-bottom-bar fixed bottom-0 inset-x-0 z-40 bg-[#0E281F]/96 text-white backdrop-blur-md border-t border-[#E2C27A]/35 px-4 py-3 shadow-2xl">
           <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <button
@@ -3321,7 +3399,7 @@ export default function App() {
             onClick={() => setNotifBarOpen(false)}
           >
             <div
-              className="w-full max-w-md h-full bg-[#FAF9F6] dark:bg-[#0E1613] border-r border-[#181A18]/12 dark:border-white/12 shadow-2xl flex flex-col"
+              className="yaqeen-notif-drawer w-full max-w-md h-full bg-[#FAF9F6] dark:bg-[#0E1613] border-r border-[#181A18]/12 dark:border-white/12 shadow-2xl flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="px-5 py-4 border-b border-[#181A18]/10 dark:border-white/10 flex items-center justify-between gap-3">

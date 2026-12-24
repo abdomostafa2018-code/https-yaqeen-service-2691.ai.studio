@@ -13,7 +13,7 @@ import {
   Copy,
   Link2,
 } from 'lucide-react';
-import yaqeenLogoUrl from '../assets/images/yaqeen_logo_mark_1797841386479.jpg';
+const yaqeenLogoUrl = '/pwa-192x192.png?v=2';
 import { toArabicIndic } from '../data/quranData';
 import { saveCardAsImage } from '../utils/saveCardImage';
 
@@ -582,7 +582,7 @@ export function DeceasedSadaqahView() {
     ctx.textAlign = 'right';
     ctx.fillStyle = '#FFFFFF';
     ctx.font = '700 28px "IBM Plex Sans Arabic", sans-serif';
-    ctx.fillText('يقين', 542, 1380);
+    ctx.fillText('يقين / Yaqeen', 542, 1380);
     ctx.fillStyle = 'rgba(255,255,255,0.72)';
     ctx.font = '400 20px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText('لا تنسوهم من صالح دعائكم', 542, 1410);
