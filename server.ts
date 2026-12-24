@@ -766,6 +766,21 @@ app.post('/api/ask-yaqeen', async (req, res) => {
 });
 
 async function startServer() {
+  // Explicitly serve /sitemap.xml as XML before Vite middleware or SPA fallback
+  app.get('/sitemap.xml', (_req, res) => {
+    const candidates = isProd
+      ? [path.resolve(__dirname, 'dist', 'sitemap.xml'), path.resolve(__dirname, 'public', 'sitemap.xml')]
+      : [path.resolve(__dirname, 'public', 'sitemap.xml'), path.resolve(__dirname, 'dist', 'sitemap.xml')];
+    const target = candidates.find((p) => fs.existsSync(p));
+    if (!target) {
+      res.status(404).type('text/plain; charset=utf-8').send('sitemap.xml not found');
+      return;
+    }
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+    res.sendFile(target);
+  });
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

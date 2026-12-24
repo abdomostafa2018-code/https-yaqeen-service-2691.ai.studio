@@ -63,7 +63,7 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,svg,woff2}'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/sitemap\.xml$/],
           runtimeCaching: [
             {
               urlPattern: /\.(?:png|jpg|jpeg|webp|gif)$/i,
