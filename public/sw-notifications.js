@@ -6,6 +6,12 @@ self.addEventListener('install', () => {
   self.skipWaiting();
 });
 
+self.addEventListener('message', (event) => {
+  if (event?.data?.type === 'YAQEEN_SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
@@ -13,11 +19,18 @@ self.addEventListener('activate', (event) => {
         const keys = await caches.keys();
         await Promise.all(
           keys
-            .filter(
-              (key) =>
-                LEGACY_CACHES_TO_DELETE.includes(key) ||
-                (key.startsWith('yaqeen-precache-') && !key.includes(SW_CACHE_VERSION))
-            )
+            .filter((key) => {
+              if (LEGACY_CACHES_TO_DELETE.includes(key)) return true;
+              if (key.startsWith('workbox-precache-')) return true;
+              if (
+                (key.startsWith('yaqeen-precache-') ||
+                  /^yaqeen-v\d+-precache-/.test(key)) &&
+                !key.includes(SW_CACHE_VERSION)
+              ) {
+                return true;
+              }
+              return false;
+            })
             .map((key) => caches.delete(key))
         );
       } catch {
@@ -91,7 +104,24 @@ self.addEventListener('push', (event) => {
     ];
   }
 
-  event.waitUntil(self.registration.showNotification(title, options));
+  const showSafe = async () => {
+    try {
+      await self.registration.showNotification(title, options);
+    } catch {
+      const minimalOptions = {
+        body,
+        dir: 'rtl',
+        lang: 'ar',
+        icon: '/pwa-192x192.png?v=2',
+        badge: '/pwa-192x192.png?v=2',
+        tag: options.tag,
+        data: options.data,
+      };
+      await self.registration.showNotification(title, minimalOptions);
+    }
+  };
+
+  event.waitUntil(showSafe());
 });
 
 self.addEventListener('notificationclick', (event) => {
@@ -132,5 +162,62 @@ self.addEventListener('notificationclick', (event) => {
       }
       return undefined;
     })
+  );
+});
+
+self.addEventListener('pushsubscriptionchange', (event) => {
+  const decodeBase64Url = (base64String) => {
+    const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+    const rawData = self.atob(base64);
+    const output = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; i += 1) {
+      output[i] = rawData.charCodeAt(i);
+    }
+    return output;
+  };
+
+  event.waitUntil(
+    (async () => {
+      try {
+        let appServerKey = null;
+        try {
+          const keyRes = await fetch('/api/push/public-key', { cache: 'no-store' });
+          if (keyRes.ok) {
+            const keyData = await keyRes.json();
+            if (keyData && typeof keyData.publicKey === 'string' && keyData.publicKey) {
+              appServerKey = decodeBase64Url(keyData.publicKey);
+            }
+          }
+        } catch {
+          // fall back to old key if offline
+        }
+        if (!appServerKey && event.oldSubscription && event.oldSubscription.options) {
+          appServerKey = event.oldSubscription.options.applicationServerKey || null;
+        }
+        if (!appServerKey || !self.registration || !self.registration.pushManager) return;
+
+        const nextSub = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: appServerKey,
+        });
+        const oldEndpoint =
+          event.oldSubscription && typeof event.oldSubscription.endpoint === 'string'
+            ? event.oldSubscription.endpoint
+            : undefined;
+
+        await fetch('/api/push/subscribe', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            subscription: nextSub.toJSON(),
+            previousEndpoint: oldEndpoint,
+            preservePrefs: true,
+          }),
+        });
+      } catch {
+        // ignore renewal errors; foreground sync will retry on next open
+      }
+    })()
   );
 });

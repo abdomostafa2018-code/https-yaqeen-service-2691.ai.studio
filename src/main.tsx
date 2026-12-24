@@ -31,7 +31,14 @@ try {
         const keys = await caches.keys();
         await Promise.all(
           keys
-            .filter((k) => k === 'yaqeen-images-cache' || k.startsWith('workbox-precache-'))
+            .filter(
+              (k) =>
+                k === 'yaqeen-images-cache' ||
+                k === 'yaqeen-images-cache-v2' ||
+                k.startsWith('workbox-precache-') ||
+                ((k.startsWith('yaqeen-precache-') || /^yaqeen-v\d+-precache-/.test(k)) &&
+                  !k.includes('yaqeen-v3'))
+            )
             .map((k) => caches.delete(k))
         );
       } catch {
@@ -40,7 +47,14 @@ try {
       try {
         if ('serviceWorker' in navigator) {
           const regs = await navigator.serviceWorker.getRegistrations();
-          await Promise.all(regs.map((r) => r.update()));
+          await Promise.all(
+            regs.map(async (r) => {
+              await r.update().catch(() => undefined);
+              if (r.waiting) {
+                r.waiting.postMessage({ type: 'YAQEEN_SKIP_WAITING' });
+              }
+            })
+          );
         }
       } catch {
         // ignore
@@ -62,12 +76,21 @@ try {
     },
     onRegisteredSW(_swUrl, registration) {
       if (!registration) return;
+      const promoteWaiting = () => {
+        if (registration.waiting) {
+          registration.waiting.postMessage({ type: 'YAQEEN_SKIP_WAITING' });
+        }
+      };
       const checkUpdate = () => {
         if (navigator.onLine) {
-          registration.update().catch(() => undefined);
+          registration
+            .update()
+            .then(promoteWaiting)
+            .catch(() => undefined);
         }
       };
       // Check right away on reopen, when tab becomes visible again, online, or every 30 min
+      promoteWaiting();
       checkUpdate();
       window.setInterval(checkUpdate, 30 * 60_000);
       window.addEventListener('online', checkUpdate);

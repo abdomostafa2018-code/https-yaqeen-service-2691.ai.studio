@@ -91,6 +91,13 @@ export function QiblaCompass({ selectedCity, onSelectCity }: QiblaCompassProps) 
     setGpsStatus('loading');
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        const deviceTz = (() => {
+          try {
+            return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+          } catch {
+            return undefined;
+          }
+        })();
         onSelectCity({
           id: 'custom-gps',
           name: 'موقعي الحالي',
@@ -98,6 +105,7 @@ export function QiblaCompass({ selectedCity, onSelectCity }: QiblaCompassProps) 
           lat: Number(pos.coords.latitude.toFixed(4)),
           lng: Number(pos.coords.longitude.toFixed(4)),
           timezoneOffset: -new Date().getTimezoneOffset() / 60,
+          timezone: deviceTz,
           method: selectedCity.method,
         });
         setGpsStatus('idle');

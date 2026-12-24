@@ -402,11 +402,11 @@ export function TimeOfDayHorizonBanner({
         {/* Main Spiritual Greeting & Dual Dates */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-5 pt-1">
           <div className="max-w-2xl space-y-2">
-            <h1 className={`font-editorial text-2xl sm:text-4xl font-bold leading-tight drop-shadow-sm ${theme.textMain}`}>
+            <h2 className={`font-editorial text-2xl sm:text-4xl font-bold leading-tight drop-shadow-sm ${theme.textMain}`}>
               {isInLastThird && moodOverride === 'auto'
                 ? 'أهلاً بسكون الثلث الأخير من الليل'
                 : theme.greeting}
-            </h1>
+            </h2>
             <p className={`text-xs sm:text-sm leading-relaxed drop-shadow-sm ${theme.textSub}`}>
               {theme.subtitle}
             </p>

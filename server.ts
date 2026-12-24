@@ -7,7 +7,7 @@ import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import * as webpush from 'web-push';
-import { calculatePrayerTimes, PRAYER_LABELS } from './src/utils/prayerTimes.ts';
+import { calculatePrayerTimes, getCityLocalParts, isValidIanaTimezone, PRAYER_LABELS } from './src/utils/prayerTimes.ts';
 import { ISTIGHFAR_PHRASES, QURANIC_NAFAHAT, SALAWAT_PHRASES } from './src/data/adhanVoices.ts';
 import type { CalculationMethodId } from './src/types.ts';
 
@@ -119,7 +119,9 @@ function hashEndpoint(endpoint: string): string {
   return crypto.createHash('sha256').update(endpoint).digest('hex');
 }
 
-const DATA_DIR = path.resolve(__dirname, 'data');
+const DATA_DIR = process.env.DATA_DIR?.trim()
+  ? path.resolve(process.env.DATA_DIR.trim())
+  : path.resolve(__dirname, 'data');
 const PUSH_SUBS_FILE = path.resolve(DATA_DIR, 'push-subs.json');
 const CONTACT_MESSAGES_FILE = path.resolve(DATA_DIR, 'contact-messages.json');
 
@@ -133,12 +135,46 @@ function ensureDataDir(): void {
   }
 }
 
+function writeFileAtomicSync(targetPath: string, content: string): boolean {
+  if (!targetPath.startsWith(DATA_DIR + path.sep)) return false;
+  ensureDataDir();
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(tmpPath, 'w');
+    const buf = Buffer.from(content, 'utf-8');
+    fs.writeSync(fd, buf, 0, buf.length);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmpPath, targetPath);
+    return true;
+  } catch (err: unknown) {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[storage] atomic write failed for ${path.basename(targetPath)}: ${msg}`);
+    return false;
+  }
+}
+
 interface PushPrefs {
   masterEnabled: boolean;
   soundEnabled: boolean;
   lat: number;
   lng: number;
   timezoneOffset: number;
+  timezone?: string;
   methodId: CalculationMethodId;
   prayersEnabled: {
     fajr: boolean;
@@ -182,7 +218,26 @@ interface StoredPushSub {
 }
 
 const MAX_PUSH_SUBSCRIBERS = 500;
+const MAX_FIRED_KEYS_PER_SUB = 120;
 const pushSubscribers = new Map<string, StoredPushSub>();
+
+function pruneFiredKeys(firedKeys: Set<string>, currentDateKey: string): boolean {
+  const todayPrefix = `${currentDateKey}-`;
+  let changed = false;
+  for (const key of Array.from(firedKeys)) {
+    if (!key.startsWith(todayPrefix)) {
+      firedKeys.delete(key);
+      changed = true;
+    }
+  }
+  while (firedKeys.size > MAX_FIRED_KEYS_PER_SUB) {
+    const oldest = firedKeys.values().next().value;
+    if (oldest === undefined) break;
+    firedKeys.delete(oldest);
+    changed = true;
+  }
+  return changed;
+}
 
 function loadPushSubscribersFromDisk(): void {
   try {
@@ -195,19 +250,23 @@ function loadPushSubscribersFromDisk(): void {
       lastSalawatMs?: number;
       lastIstighfarMs?: number;
       lastNafahaMs?: number;
+      firedKeys?: string[];
     }>;
     if (!Array.isArray(arr)) return;
     const now = Date.now();
     for (const item of arr.slice(-MAX_PUSH_SUBSCRIBERS)) {
       const sub = validatePushSubscription(item?.subscription);
       if (!sub || typeof item.key !== 'string') continue;
+      const loadedFired = Array.isArray(item.firedKeys)
+        ? item.firedKeys.filter((k): k is string => typeof k === 'string').slice(-MAX_FIRED_KEYS_PER_SUB)
+        : [];
       pushSubscribers.set(item.key, {
         subscription: sub,
         prefs: sanitizePrefs(item.prefs),
         lastSalawatMs: Number(item.lastSalawatMs) || now,
         lastIstighfarMs: Number(item.lastIstighfarMs) || now,
         lastNafahaMs: Number(item.lastNafahaMs) || now,
-        firedKeys: new Set<string>(),
+        firedKeys: new Set<string>(loadedFired),
       });
     }
   } catch {
@@ -215,27 +274,17 @@ function loadPushSubscribersFromDisk(): void {
   }
 }
 
-let saveSubsTimer: ReturnType<typeof setTimeout> | null = null;
-function scheduleSavePushSubscribers(): void {
-  if (saveSubsTimer) return;
-  saveSubsTimer = setTimeout(() => {
-    saveSubsTimer = null;
-    try {
-      ensureDataDir();
-      if (!PUSH_SUBS_FILE.startsWith(DATA_DIR + path.sep)) return;
-      const serialized = Array.from(pushSubscribers.entries()).map(([key, v]) => ({
-        key,
-        subscription: v.subscription,
-        prefs: v.prefs,
-        lastSalawatMs: v.lastSalawatMs,
-        lastIstighfarMs: v.lastIstighfarMs,
-        lastNafahaMs: v.lastNafahaMs,
-      }));
-      fs.writeFileSync(PUSH_SUBS_FILE, JSON.stringify(serialized), 'utf-8');
-    } catch {
-      // ignore write errors
-    }
-  }, 500);
+function savePushSubscribersNow(): boolean {
+  const serialized = Array.from(pushSubscribers.entries()).map(([key, v]) => ({
+    key,
+    subscription: v.subscription,
+    prefs: v.prefs,
+    lastSalawatMs: v.lastSalawatMs,
+    lastIstighfarMs: v.lastIstighfarMs,
+    lastNafahaMs: v.lastNafahaMs,
+    firedKeys: Array.from(v.firedKeys).slice(-MAX_FIRED_KEYS_PER_SUB),
+  }));
+  return writeFileAtomicSync(PUSH_SUBS_FILE, JSON.stringify(serialized));
 }
 
 function sanitizePrefs(raw: unknown): PushPrefs {
@@ -260,6 +309,7 @@ function sanitizePrefs(raw: unknown): PushPrefs {
     lat: clampNum(obj.lat, -90, 90, 30.0444),
     lng: clampNum(obj.lng, -180, 180, 31.2357),
     timezoneOffset: clampNum(obj.timezoneOffset, -12, 14, 2),
+    timezone: isValidIanaTimezone(obj.timezone) ? obj.timezone.trim() : undefined,
     methodId: VALID_METHODS.has(methodCandidate) ? methodCandidate : 'egypt',
     prayersEnabled: {
       fajr: prayersRaw.fajr !== false,
@@ -321,9 +371,11 @@ async function sendWebPushPayload(
     return true;
   } catch (err: unknown) {
     const status = (err as { statusCode?: number })?.statusCode;
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[push] send failed (status=${status ?? 'unknown'}): ${msg}`);
     if (status === 404 || status === 410) {
       pushSubscribers.delete(subKey);
-      scheduleSavePushSubscribers();
+      savePushSubscribersNow();
     }
     return false;
   }
@@ -359,16 +411,28 @@ app.get('/api/push/public-key', (_req, res) => {
 });
 
 app.post('/api/push/subscribe', (req, res) => {
-  const body = req.body as { subscription?: unknown; prefs?: unknown } | undefined;
+  const body = req.body as {
+    subscription?: unknown;
+    prefs?: unknown;
+    previousEndpoint?: unknown;
+    preservePrefs?: unknown;
+  } | undefined;
   const sub = validatePushSubscription(body?.subscription);
   if (!sub) {
     res.status(400).json({ error: 'بيانات الاشتراك في الإشعارات غير صالحة.' });
     return;
   }
   const key = hashEndpoint(sub.endpoint);
-  const prefs = sanitizePrefs(body?.prefs);
-  const existing = pushSubscribers.get(key);
-  if (!existing && pushSubscribers.size >= MAX_PUSH_SUBSCRIBERS) {
+  const previousKey =
+    typeof body?.previousEndpoint === 'string' && isValidPushEndpoint(body.previousEndpoint)
+      ? hashEndpoint(body.previousEndpoint)
+      : null;
+  const existingPrev = previousKey && previousKey !== key ? pushSubscribers.get(previousKey) : undefined;
+  const existing = pushSubscribers.get(key) ?? existingPrev;
+  const useExistingPrefs = body?.preservePrefs === true && Boolean(existing) && !body?.prefs;
+  const prefs = useExistingPrefs && existing ? existing.prefs : sanitizePrefs(body?.prefs);
+
+  if (!pushSubscribers.has(key) && !existingPrev && pushSubscribers.size >= MAX_PUSH_SUBSCRIBERS) {
     const oldestKey = pushSubscribers.keys().next().value;
     if (oldestKey) pushSubscribers.delete(oldestKey);
   }
@@ -381,17 +445,263 @@ app.post('/api/push/subscribe', (req, res) => {
     lastNafahaMs: existing?.lastNafahaMs ?? now,
     firedKeys: existing?.firedKeys ?? new Set<string>(),
   });
-  scheduleSavePushSubscribers();
-  res.json({ ok: true });
+  if (existingPrev && previousKey) {
+    pushSubscribers.delete(previousKey);
+  }
+  const persisted = savePushSubscribersNow();
+  if (!persisted) {
+    res.status(500).json({ error: 'تعذّر حفظ اشتراك الإشعارات فورياً على الخادم.' });
+    return;
+  }
+  res.json({ ok: true, persisted: true });
 });
 
 app.post('/api/push/unsubscribe', (req, res) => {
   const body = req.body as { endpoint?: unknown } | undefined;
   if (typeof body?.endpoint === 'string' && isValidPushEndpoint(body.endpoint)) {
     pushSubscribers.delete(hashEndpoint(body.endpoint));
-    scheduleSavePushSubscribers();
+    savePushSubscribersNow();
   }
   res.json({ ok: true });
+});
+
+function timingSafeSecretMatch(provided: string, expected: string): boolean {
+  const providedDigest = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  const expectedDigest = crypto.createHash('sha256').update(expected, 'utf8').digest();
+  return crypto.timingSafeEqual(providedDigest, expectedDigest);
+}
+
+// Background Web Push scheduler (callable via external cron POST /api/push/tick AND 30s local fallback)
+let isTickRunning = false;
+function checkServerPushReminders(): {
+  checkedSubscribers: number;
+  notificationsQueued: number;
+  skippedOverlap: boolean;
+} {
+  if (isTickRunning) {
+    return { checkedSubscribers: 0, notificationsQueued: 0, skippedOverlap: true };
+  }
+  isTickRunning = true;
+  let checkedSubscribers = 0;
+  let notificationsQueued = 0;
+  let stateDirty = false;
+  try {
+    const nowUtcDate = new Date();
+    const nowUtcMs = nowUtcDate.getTime();
+    for (const [subKey, entry] of pushSubscribers.entries()) {
+      const { prefs, subscription } = entry;
+      if (!prefs.masterEnabled) continue;
+      checkedSubscribers += 1;
+
+      // Compute city-local date/time and exact DST-aware UTC offset using IANA timezone
+      const local = getCityLocalParts(nowUtcDate, prefs.timezone, prefs.timezoneOffset);
+      const { year: y, month: m, day: d, hour: hr, minute: mn, dayOfWeek, dateKey, hhmm, offsetHours } = local;
+      const minsNow = hr * 60 + mn;
+
+      // Remove only previous-date dedupe keys (never wipe today's keys inside catch-up window)
+      if (pruneFiredKeys(entry.firedKeys, dateKey)) {
+        stateDirty = true;
+      }
+
+      const cityBaseDate = new Date(y, m - 1, d, 12, 0, 0, 0);
+      const times = calculatePrayerTimes(
+        cityBaseDate,
+        prefs.lat,
+        prefs.lng,
+        prefs.methodId,
+        offsetHours
+      );
+
+      const prayerKeys = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'] as const;
+      const minutesSince = (nowMin: number, target: number) => (nowMin - target + 1440) % 1440;
+      for (const pk of prayerKeys) {
+        if (!prefs.prayersEnabled[pk]) continue;
+        const pDate = times[pk];
+        let targetMin = pDate.getHours() * 60 + pDate.getMinutes() - prefs.prayerLeadMinutes;
+        if (targetMin < 0) targetMin += 1440;
+        const diffTarget = minutesSince(minsNow, targetMin);
+        // 5-minute catch-up window so brief restarts/delays never skip Adhan
+        if (diffTarget >= 0 && diffTarget <= 4) {
+          const dedupeKey = `${dateKey}-prayer-${pk}-${prefs.prayerLeadMinutes}`;
+          if (!entry.firedKeys.has(dedupeKey)) {
+            entry.firedKeys.add(dedupeKey);
+            stateDirty = true;
+            notificationsQueued += 1;
+            const isExact = prefs.prayerLeadMinutes === 0;
+            const chosenVoice =
+              pk === 'fajr' && prefs.adhanUseSpecialFajr ? 'fajr-alafasy' : prefs.adhanVoiceId;
+            void sendWebPushPayload(subKey, subscription, {
+              title: `صلاة ${PRAYER_LABELS[pk]}`,
+              body: isExact
+                ? `حان الآن موعد أذان ${PRAYER_LABELS[pk]} — اضغط لتشغيل فيديو الأذان والدعاء`
+                : `متبقي ${prefs.prayerLeadMinutes} دقائق على أذان ${PRAYER_LABELS[pk]}`,
+              tag: `yaqeen-prayer-${pk}-${dateKey}`,
+              playAdhan: isExact,
+              requireInteraction: isExact,
+              label: `أذان ${PRAYER_LABELS[pk]}`,
+              isFajr: pk === 'fajr',
+              voiceId: chosenVoice,
+              silent: !prefs.soundEnabled,
+              kind: 'adhan',
+              image: '/pwa-512x512.png?v=2',
+              url: `/?playAdhan=${pk}&voice=${chosenVoice}&isFajr=${pk === 'fajr' ? '1' : '0'}`,
+            });
+          }
+        }
+
+        // Dedicated 10-minute pre-Adhan reminder alert (اقتربت الصلاة — متبقي ١٠ دقائق)
+        if (prefs.tenMinReminderEnabled && prefs.prayerLeadMinutes !== 10) {
+          let tenMinTarget = pDate.getHours() * 60 + pDate.getMinutes() - 10;
+          if (tenMinTarget < 0) tenMinTarget += 1440;
+          const diffTen = minutesSince(minsNow, tenMinTarget);
+          if (diffTen >= 0 && diffTen <= 2) {
+            const tenKey = `${dateKey}-prayer10-${pk}`;
+            if (!entry.firedKeys.has(tenKey)) {
+              entry.firedKeys.add(tenKey);
+              stateDirty = true;
+              notificationsQueued += 1;
+              void sendWebPushPayload(subKey, subscription, {
+                title: `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
+                body: `متبقي ١٠ دقائق على أذان ${PRAYER_LABELS[pk]} — استعد للصلاة والوضوء`,
+                tag: `yaqeen-prayer10-${pk}-${dateKey}`,
+                requireInteraction: false,
+                silent: !prefs.soundEnabled,
+                kind: 'general',
+                url: '/',
+              });
+            }
+          }
+        }
+      }
+
+      // Periodic Salawat
+      if (
+        prefs.salawatEnabled &&
+        hr >= prefs.salawatStartHour &&
+        hr <= prefs.salawatEndHour &&
+        nowUtcMs - entry.lastSalawatMs >= prefs.salawatIntervalMinutes * 60_000
+      ) {
+        entry.lastSalawatMs = nowUtcMs;
+        stateDirty = true;
+        notificationsQueued += 1;
+        const phrase = SALAWAT_PHRASES[Math.floor(Math.random() * SALAWAT_PHRASES.length)];
+        void sendWebPushPayload(subKey, subscription, {
+          title: 'صلِّ على محمد ﷺ',
+          body: phrase,
+          tag: `yaqeen-salawat-${nowUtcMs}`,
+          silent: !prefs.soundEnabled,
+          kind: 'salawat',
+          url: '/',
+        });
+      }
+
+      // Periodic Istighfar & Tasbih
+      if (
+        prefs.istighfarEnabled &&
+        hr >= 7 &&
+        hr <= 23 &&
+        nowUtcMs - entry.lastIstighfarMs >= prefs.istighfarIntervalMinutes * 60_000
+      ) {
+        entry.lastIstighfarMs = nowUtcMs;
+        stateDirty = true;
+        notificationsQueued += 1;
+        const phrase = ISTIGHFAR_PHRASES[Math.floor(Math.random() * ISTIGHFAR_PHRASES.length)];
+        void sendWebPushPayload(subKey, subscription, {
+          title: 'ذكر واستغفار وتسبيح',
+          body: phrase,
+          tag: `yaqeen-istighfar-${nowUtcMs}`,
+          silent: !prefs.soundEnabled,
+          kind: 'istighfar',
+          url: '/',
+        });
+      }
+
+      // Periodic Quranic Nafahat
+      if (
+        prefs.nafahatEnabled &&
+        nowUtcMs - entry.lastNafahaMs >= prefs.nafahatIntervalHours * 3600_000
+      ) {
+        entry.lastNafahaMs = nowUtcMs;
+        stateDirty = true;
+        notificationsQueued += 1;
+        const v = QURANIC_NAFAHAT[Math.floor(Math.random() * QURANIC_NAFAHAT.length)];
+        void sendWebPushPayload(subKey, subscription, {
+          title: `نفحات قرآنية · ${v.source}`,
+          body: `﴿ ${v.text} ﴾ — ${v.reflection}`,
+          tag: `yaqeen-nafaha-${nowUtcMs}`,
+          silent: !prefs.soundEnabled,
+          kind: 'nafaha',
+          url: '/',
+        });
+      }
+
+      // Daily Scheduled Islamic Reminders
+      const sendOnce = (keySuffix: string, title: string, body: string, kind: string, tag: string) => {
+        const dKey = `${dateKey}-${hhmm}-${keySuffix}`;
+        if (entry.firedKeys.has(dKey)) return;
+        entry.firedKeys.add(dKey);
+        stateDirty = true;
+        notificationsQueued += 1;
+        void sendWebPushPayload(subKey, subscription, {
+          title,
+          body,
+          tag: `${tag}-${dateKey}`,
+          silent: !prefs.soundEnabled,
+          kind,
+          url: '/',
+        });
+      };
+
+      if (prefs.morningAdhkarEnabled && hhmm === prefs.morningAdhkarTime) {
+        sendOnce('morning-adhkar', 'أذكار الصباح', 'ابدأ يومك بحصن الله وبركته — افتح أذكار الصباح.', 'general', 'yaqeen-morning');
+      }
+      if (prefs.eveningAdhkarEnabled && hhmm === prefs.eveningAdhkarTime) {
+        sendOnce('evening-adhkar', 'أذكار المساء', 'حان وقت أذكار المساء لتحفظ بها ليلتك بإذن الله.', 'general', 'yaqeen-evening');
+      }
+      if (prefs.wirdEnabled && hhmm === prefs.wirdTime) {
+        sendOnce('wird', 'الورد اليومي من القرآن', 'لا تجعل يومك يمضي بلا تلاوة ولو آيات يسيرة.', 'nafaha', 'yaqeen-wird');
+      }
+      if (prefs.qiyamEnabled && hhmm === prefs.qiyamTime) {
+        sendOnce('qiyam', 'قيام الليل والوتر', 'الثلث الأخير من الليل وقت استجابة الدعاء والاستغفار.', 'general', 'yaqeen-qiyam');
+      }
+      if (prefs.sadaqahEnabled && hhmm === prefs.sadaqahTime) {
+        sendOnce('sadaqah', 'الصدقة والأثر الطيب', 'ما نقصت صدقة من مال — تصدق اليوم ولو بشق تمرة.', 'general', 'yaqeen-sadaqah');
+      }
+      if (prefs.fridayEnabled && dayOfWeek === 5 && hhmm === '10:00') {
+        sendOnce('friday', 'جمعة مباركة', 'لا تنسَ سورة الكهف والإكثار من الصلاة على النبي ﷺ.', 'salawat', 'yaqeen-friday');
+      }
+    }
+    if (stateDirty) {
+      savePushSubscribersNow();
+    }
+    return { checkedSubscribers, notificationsQueued, skippedOverlap: false };
+  } finally {
+    isTickRunning = false;
+  }
+}
+
+// Fail-closed endpoint for an optional external scheduler (Cloud Scheduler / cron calling every minute)
+app.post('/api/push/tick', (req, res) => {
+  const expectedSecret = process.env.PUSH_TICK_SECRET?.trim() || '';
+  if (!expectedSecret) {
+    res.status(503).json({
+      error: 'مفتاح جدولة الإشعارات (PUSH_TICK_SECRET) غير مضبوط على الخادم.',
+    });
+    return;
+  }
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const customHeader =
+    typeof req.headers['x-yaqeen-tick-secret'] === 'string'
+      ? req.headers['x-yaqeen-tick-secret'].trim()
+      : '';
+  const provided = bearerToken || customHeader;
+  if (!provided || !timingSafeSecretMatch(provided, expectedSecret)) {
+    res.status(401).json({ error: 'غير مصرح بتشغيل جدولة الإشعارات.' });
+    return;
+  }
+  const result = checkServerPushReminders();
+  res.json({ ok: true, vapidReady, ...result });
 });
 
 // Rate-limited private contact form (stores messages privately on server; never exposes owner email/phone)
@@ -484,7 +794,11 @@ app.post('/api/contact', async (req, res) => {
       createdAt: new Date(now).toISOString(),
     };
     list.push(entry);
-    fs.writeFileSync(CONTACT_MESSAGES_FILE, JSON.stringify(list, null, 2), 'utf-8');
+    const saved = writeFileAtomicSync(CONTACT_MESSAGES_FILE, JSON.stringify(list, null, 2));
+    if (!saved) {
+      res.status(500).json({ error: 'تعذّر حفظ الرسالة حالياً، حاول مرة أخرى لاحقاً.' });
+      return;
+    }
     prevHits.push(now);
     contactRateMap.set(ipRaw, prevHits);
     await sendTelegramContactNotification(entry);
@@ -495,6 +809,10 @@ app.post('/api/contact', async (req, res) => {
 });
 
 app.post('/api/push/test', async (req, res) => {
+  if (!vapidReady || !vapidPublicKey) {
+    res.status(503).json({ error: 'خدمة إشعارات الخلفية غير مفعّلة حالياً على الخادم.' });
+    return;
+  }
   const body = req.body as {
     subscription?: unknown;
     kind?: unknown;
@@ -862,183 +1180,6 @@ export class ErrorOverlay extends HTMLElement {}
       });
     }
   }
-
-  // Background Web Push scheduler (runs every 30s for subscribed mobile devices)
-  const checkServerPushReminders = () => {
-    const nowUtcMs = Date.now();
-    for (const [subKey, entry] of pushSubscribers.entries()) {
-      const { prefs, subscription } = entry;
-      if (!prefs.masterEnabled) continue;
-
-      // Compute city-local clock using UTC getters on shifted timestamp
-      const cityShifted = new Date(nowUtcMs + prefs.timezoneOffset * 3600_000);
-      const y = cityShifted.getUTCFullYear();
-      const m = cityShifted.getUTCMonth();
-      const d = cityShifted.getUTCDate();
-      const hr = cityShifted.getUTCHours();
-      const mn = cityShifted.getUTCMinutes();
-      const dateKey = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-      const hhmm = `${String(hr).padStart(2, '0')}:${String(mn).padStart(2, '0')}`;
-      const minsNow = hr * 60 + mn;
-
-      // Prune firedKeys set so memory stays bounded
-      if (entry.firedKeys.size > 60) {
-        entry.firedKeys.clear();
-      }
-
-      const cityBaseDate = new Date(y, m, d, 12, 0, 0, 0);
-      const times = calculatePrayerTimes(
-        cityBaseDate,
-        prefs.lat,
-        prefs.lng,
-        prefs.methodId,
-        prefs.timezoneOffset
-      );
-
-      const prayerKeys = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'] as const;
-      for (const pk of prayerKeys) {
-        if (!prefs.prayersEnabled[pk]) continue;
-        const pDate = times[pk];
-        let targetMin = pDate.getHours() * 60 + pDate.getMinutes() - prefs.prayerLeadMinutes;
-        if (targetMin < 0) targetMin += 1440;
-        if (minsNow === targetMin) {
-          const dedupeKey = `${dateKey}-${hhmm}-prayer-${pk}`;
-          if (!entry.firedKeys.has(dedupeKey)) {
-            entry.firedKeys.add(dedupeKey);
-            const isExact = prefs.prayerLeadMinutes === 0;
-            const chosenVoice =
-              pk === 'fajr' && prefs.adhanUseSpecialFajr ? 'fajr-alafasy' : prefs.adhanVoiceId;
-            void sendWebPushPayload(subKey, subscription, {
-              title: `صلاة ${PRAYER_LABELS[pk]}`,
-              body: isExact
-                ? `حان الآن موعد أذان ${PRAYER_LABELS[pk]} — اضغط لتشغيل فيديو الأذان والدعاء`
-                : `متبقي ${prefs.prayerLeadMinutes} دقائق على أذان ${PRAYER_LABELS[pk]}`,
-              tag: `yaqeen-prayer-${pk}-${dateKey}`,
-              playAdhan: isExact,
-              requireInteraction: isExact,
-              label: `أذان ${PRAYER_LABELS[pk]}`,
-              isFajr: pk === 'fajr',
-              voiceId: chosenVoice,
-              silent: !prefs.soundEnabled,
-              kind: 'adhan',
-              image: '/pwa-512x512.png?v=2',
-              url: `/?playAdhan=${pk}&voice=${chosenVoice}&isFajr=${pk === 'fajr' ? '1' : '0'}`,
-            });
-          }
-        }
-
-        // Dedicated 10-minute pre-Adhan reminder alert (اقتربت الصلاة — متبقي ١٠ دقائق)
-        if (prefs.tenMinReminderEnabled && prefs.prayerLeadMinutes !== 10) {
-          let tenMinTarget = pDate.getHours() * 60 + pDate.getMinutes() - 10;
-          if (tenMinTarget < 0) tenMinTarget += 1440;
-          if (minsNow === tenMinTarget) {
-            const tenKey = `${dateKey}-${hhmm}-prayer10-${pk}`;
-            if (!entry.firedKeys.has(tenKey)) {
-              entry.firedKeys.add(tenKey);
-              void sendWebPushPayload(subKey, subscription, {
-                title: `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
-                body: `متبقي ١٠ دقائق على أذان ${PRAYER_LABELS[pk]} — استعد للصلاة والوضوء`,
-                tag: `yaqeen-prayer10-${pk}-${dateKey}`,
-                requireInteraction: false,
-                silent: !prefs.soundEnabled,
-                kind: 'general',
-                url: '/',
-              });
-            }
-          }
-        }
-      }
-
-      // Periodic Salawat
-      if (
-        prefs.salawatEnabled &&
-        hr >= prefs.salawatStartHour &&
-        hr <= prefs.salawatEndHour &&
-        nowUtcMs - entry.lastSalawatMs >= prefs.salawatIntervalMinutes * 60_000
-      ) {
-        entry.lastSalawatMs = nowUtcMs;
-        const phrase = SALAWAT_PHRASES[Math.floor(Math.random() * SALAWAT_PHRASES.length)];
-        void sendWebPushPayload(subKey, subscription, {
-          title: 'صلِّ على محمد ﷺ',
-          body: phrase,
-          tag: `yaqeen-salawat-${nowUtcMs}`,
-          silent: !prefs.soundEnabled,
-          kind: 'salawat',
-          url: '/',
-        });
-      }
-
-      // Periodic Istighfar & Tasbih
-      if (
-        prefs.istighfarEnabled &&
-        hr >= 7 &&
-        hr <= 23 &&
-        nowUtcMs - entry.lastIstighfarMs >= prefs.istighfarIntervalMinutes * 60_000
-      ) {
-        entry.lastIstighfarMs = nowUtcMs;
-        const phrase = ISTIGHFAR_PHRASES[Math.floor(Math.random() * ISTIGHFAR_PHRASES.length)];
-        void sendWebPushPayload(subKey, subscription, {
-          title: 'ذكر واستغفار وتسبيح',
-          body: phrase,
-          tag: `yaqeen-istighfar-${nowUtcMs}`,
-          silent: !prefs.soundEnabled,
-          kind: 'istighfar',
-          url: '/',
-        });
-      }
-
-      // Periodic Quranic Nafahat
-      if (
-        prefs.nafahatEnabled &&
-        nowUtcMs - entry.lastNafahaMs >= prefs.nafahatIntervalHours * 3600_000
-      ) {
-        entry.lastNafahaMs = nowUtcMs;
-        const v = QURANIC_NAFAHAT[Math.floor(Math.random() * QURANIC_NAFAHAT.length)];
-        void sendWebPushPayload(subKey, subscription, {
-          title: `نفحات قرآنية · ${v.source}`,
-          body: `﴿ ${v.text} ﴾ — ${v.reflection}`,
-          tag: `yaqeen-nafaha-${nowUtcMs}`,
-          silent: !prefs.soundEnabled,
-          kind: 'nafaha',
-          url: '/',
-        });
-      }
-
-      // Daily Scheduled Islamic Reminders
-      const sendOnce = (keySuffix: string, title: string, body: string, kind: string, tag: string) => {
-        const dKey = `${dateKey}-${hhmm}-${keySuffix}`;
-        if (entry.firedKeys.has(dKey)) return;
-        entry.firedKeys.add(dKey);
-        void sendWebPushPayload(subKey, subscription, {
-          title,
-          body,
-          tag: `${tag}-${dateKey}`,
-          silent: !prefs.soundEnabled,
-          kind,
-          url: '/',
-        });
-      };
-
-      if (prefs.morningAdhkarEnabled && hhmm === prefs.morningAdhkarTime) {
-        sendOnce('morning-adhkar', 'أذكار الصباح', 'ابدأ يومك بحصن الله وبركته — افتح أذكار الصباح.', 'general', 'yaqeen-morning');
-      }
-      if (prefs.eveningAdhkarEnabled && hhmm === prefs.eveningAdhkarTime) {
-        sendOnce('evening-adhkar', 'أذكار المساء', 'حان وقت أذكار المساء لتحفظ بها ليلتك بإذن الله.', 'general', 'yaqeen-evening');
-      }
-      if (prefs.wirdEnabled && hhmm === prefs.wirdTime) {
-        sendOnce('wird', 'الورد اليومي من القرآن', 'لا تجعل يومك يمضي بلا تلاوة ولو آيات يسيرة.', 'nafaha', 'yaqeen-wird');
-      }
-      if (prefs.qiyamEnabled && hhmm === prefs.qiyamTime) {
-        sendOnce('qiyam', 'قيام الليل والوتر', 'الثلث الأخير من الليل وقت استجابة الدعاء والاستغفار.', 'general', 'yaqeen-qiyam');
-      }
-      if (prefs.sadaqahEnabled && hhmm === prefs.sadaqahTime) {
-        sendOnce('sadaqah', 'الصدقة والأثر الطيب', 'ما نقصت صدقة من مال — تصدق اليوم ولو بشق تمرة.', 'general', 'yaqeen-sadaqah');
-      }
-      if (prefs.fridayEnabled && cityShifted.getUTCDay() === 5 && hhmm === '10:00') {
-        sendOnce('friday', 'جمعة مباركة', 'لا تنسَ سورة الكهف والإكثار من الصلاة على النبي ﷺ.', 'salawat', 'yaqeen-friday');
-      }
-    }
-  };
 
   loadPushSubscribersFromDisk();
   setInterval(checkServerPushReminders, 30_000);

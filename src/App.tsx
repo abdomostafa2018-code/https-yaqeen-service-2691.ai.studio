@@ -44,7 +44,15 @@ import type {
   ReciterInfo,
   SadaqahEntry,
 } from './types';
-import { CITIES, PRAYER_LABELS, calculatePrayerTimes, formatCountdown, getNextPrayer } from './utils/prayerTimes';
+import {
+  CITIES,
+  PRAYER_LABELS,
+  calculatePrayerTimes,
+  formatCountdown,
+  getCityTimezoneOffsetHours,
+  getNextPrayer,
+  resolveCityTimezone,
+} from './utils/prayerTimes';
 import { getDateKey, isFastingDayTomorrow } from './utils/hijriCalendar';
 import {
   buildAyahAudioUrl,
@@ -70,6 +78,8 @@ import {
   isWebPushSupported,
   sendServerPushTest,
   syncPushSubscription,
+  waitForActiveServiceWorker,
+  type SwDiagnosticStatus,
 } from './utils/webPush';
 import {
   ADHAN_VOICES,
@@ -372,6 +382,10 @@ export default function App() {
 
     const onSwMessage = (event: MessageEvent) => {
       const data = event.data;
+      const liveSettings = {
+        ...DEFAULT_NOTIF_SETTINGS,
+        ...loadLS<Partial<NotificationSettings>>('yaqeen_notif_settings', {}),
+      };
       if (data?.type === 'YAQEEN_PLAY_ADHAN') {
         if (audioRef.current && !audioRef.current.paused) {
           audioRef.current.pause();
@@ -386,11 +400,11 @@ export default function App() {
           label: data.label || 'أذان الصلاة',
           isFajr: Boolean(data.isFajr),
           initialPhase: data.phase === 'dua' ? 'dua' : 'adhan',
-          voiceId: data.voiceId || notifSettings.adhanVoiceId,
+          voiceId: data.voiceId || liveSettings.adhanVoiceId,
         });
       } else if (data?.type === 'YAQEEN_NOTIF_CLICK') {
         unlockAudioEngine();
-        if (notifSettings.soundEnabled) playGentleChime(notifSettings.adhanVolume);
+        if (liveSettings.soundEnabled) playGentleChime(liveSettings.adhanVolume);
       }
     };
     navigator.serviceWorker?.addEventListener('message', onSwMessage);
@@ -611,23 +625,28 @@ export default function App() {
   const weekStamp = getWeekStamp(now);
 
   const todayTimes = useMemo(() => {
+    const cityTz = resolveCityTimezone(selectedCity);
+    const noon = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0, 0);
+    const offsetHours = getCityTimezoneOffsetHours(noon, cityTz, selectedCity.timezoneOffset);
     return calculatePrayerTimes(
-      now,
+      noon,
       selectedCity.lat,
       selectedCity.lng,
       methodId,
-      selectedCity.timezoneOffset
+      offsetHours
     );
   }, [dateKey, selectedCity, methodId]);
 
   const tomorrowTimes = useMemo(() => {
-    const t = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const t = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 0, 0, 0);
+    const cityTz = resolveCityTimezone(selectedCity);
+    const offsetHours = getCityTimezoneOffsetHours(t, cityTz, selectedCity.timezoneOffset);
     return calculatePrayerTimes(
       t,
       selectedCity.lat,
       selectedCity.lng,
       methodId,
-      selectedCity.timezoneOffset
+      offsetHours
     );
   }, [dateKey, selectedCity, methodId]);
 
@@ -714,7 +733,30 @@ export default function App() {
       return false;
     }
   });
-  const firedRef = useRef<Set<string>>(new Set());
+  const firedRef = useRef<Set<string>>(
+    new Set(
+      (() => {
+        const stored = loadLS<string[]>('yaqeen_fired_alerts_v1', []);
+        const todayPrefix = `${getDateKey(new Date())}-`;
+        return Array.isArray(stored)
+          ? stored.filter((k) => typeof k === 'string' && k.startsWith(todayPrefix))
+          : [];
+      })()
+    )
+  );
+  const persistFiredKey = (key: string) => {
+    firedRef.current.add(key);
+    try {
+      const todayPrefix = `${getDateKey(new Date())}-`;
+      const trimmed = Array.from(firedRef.current)
+        .filter((k) => k.startsWith(todayPrefix))
+        .slice(-120);
+      firedRef.current = new Set(trimmed);
+      localStorage.setItem('yaqeen_fired_alerts_v1', JSON.stringify(trimmed));
+    } catch {
+      // ignore quota
+    }
+  };
   const adhanAudioRef = useRef<HTMLAudioElement | null>(null);
   const adhanAttemptRef = useRef<{ voiceId: NotificationSettings['adhanVoiceId']; label: string; idx: number } | null>(null);
   const adhanBlobRef = useRef<string | null>(null);
@@ -723,25 +765,78 @@ export default function App() {
   const [adhanBannerTitle, setAdhanBannerTitle] = useState<string | null>(null);
   const [pushActive, setPushActive] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
+  const [swStatus, setSwStatus] = useState<'checking' | SwDiagnosticStatus>('checking');
+  const [pushFeedback, setPushFeedback] = useState<{
+    type: 'success' | 'error' | 'warning';
+    text: string;
+  } | null>(null);
 
-  // Detect existing Web Push subscription & keep server prefs synced automatically
+  // Keep Notification.permission in sync whenever the user returns from browser settings
   useEffect(() => {
-    if (!isWebPushSupported() || notifPermission !== 'granted') {
-      setPushActive(false);
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      setNotifPermission('unsupported');
       return;
     }
+    const syncPerm = () => {
+      const current = Notification.permission;
+      setNotifPermission(current);
+      if (current === 'denied') {
+        setPushActive(false);
+      }
+    };
+    window.addEventListener('focus', syncPerm);
+    document.addEventListener('visibilitychange', syncPerm);
+    let permStatus: PermissionStatus | null = null;
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      navigator.permissions
+        .query({ name: 'notifications' as PermissionName })
+        .then((status) => {
+          permStatus = status;
+          status.addEventListener('change', syncPerm);
+        })
+        .catch(() => undefined);
+    }
+    return () => {
+      window.removeEventListener('focus', syncPerm);
+      document.removeEventListener('visibilitychange', syncPerm);
+      permStatus?.removeEventListener('change', syncPerm);
+    };
+  }, []);
+
+  // Check Service Worker status & keep existing Web Push subscription synced automatically
+  useEffect(() => {
     let cancelled = false;
+    waitForActiveServiceWorker(4000)
+      .then((res) => {
+        if (!cancelled) setSwStatus(res.status);
+      })
+      .catch(() => {
+        if (!cancelled) setSwStatus('missing');
+      });
+
+    if (!isWebPushSupported() || notifPermission !== 'granted') {
+      setPushActive(false);
+      return () => {
+        cancelled = true;
+      };
+    }
     getActivePushSubscription()
       .then((sub) => {
         if (cancelled) return;
         if (sub) {
           setPushActive(true);
-          void syncPushSubscription(notifSettings, selectedCity, methodId, false);
+          void syncPushSubscription(notifSettings, selectedCity, methodId, false).then((r) => {
+            if (!cancelled && !r.ok) {
+              setPushActive(false);
+            }
+          });
         } else {
           setPushActive(false);
         }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setPushActive(false);
+      });
     return () => {
       cancelled = true;
     };
@@ -821,6 +916,8 @@ export default function App() {
         adhanBlobRef.current = null;
       }
       if (blobUrl) {
+        // Start idx at -1 so if cached blob fails, fallback tries candidates[0] (fresh direct URL) first
+        if (adhanAttemptRef.current) adhanAttemptRef.current.idx = -1;
         adhanBlobRef.current = blobUrl;
         audio.src = blobUrl;
       } else {
@@ -848,6 +945,7 @@ export default function App() {
       kind?: ActiveToast['kind'];
       surah?: number;
       ayah?: number;
+      tag?: string;
       actions?: { action: string; title: string }[];
     }
   ) => {
@@ -933,9 +1031,11 @@ export default function App() {
     }
 
     if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-      const uniqueTag = extra?.playAdhan
-        ? `yaqeen-adhan-${Date.now()}`
-        : `yaqeen-${title}-${Date.now()}`;
+      const uniqueTag =
+        extra?.tag ||
+        (extra?.playAdhan
+          ? `yaqeen-adhan-${Date.now()}`
+          : `yaqeen-${title}-${Date.now()}`);
       const notifOptions: NotificationOptions & {
         vibrate?: number[];
         renotify?: boolean;
@@ -955,7 +1055,7 @@ export default function App() {
         vibrate: extra?.requireInteraction
           ? [450, 200, 450, 200, 600, 200, 450]
           : [180, 90, 180],
-        ...(extra?.playAdhan ? { image: '/src/assets/images/bg_mosque_grand_1797926591526.jpg' } : {}),
+        ...(extra?.playAdhan ? { image: '/pwa-512x512.png?v=2' } : {}),
         data: {
           url: extra?.url || '/',
           playAdhan: Boolean(extra?.playAdhan),
@@ -965,25 +1065,41 @@ export default function App() {
         },
         ...(extra?.actions ? { actions: extra.actions } : {}),
       };
+      const minimalOptions: NotificationOptions = {
+        body,
+        dir: 'rtl',
+        lang: 'ar',
+        icon: '/pwa-192x192.png?v=2',
+        tag: uniqueTag,
+        silent: !notifSettings.soundEnabled,
+        data: notifOptions.data,
+      };
       const showFallbackNotification = () => {
         try {
-          new Notification(title, notifOptions);
+          // Strip actions/image/vibrate because new Notification() throws TypeError on SW-only fields
+          new Notification(title, minimalOptions);
         } catch {
-          // ignore
+          // Android Chrome forbids new Notification() — rely on ServiceWorkerRegistration.showNotification
         }
       };
+      const showViaReg = (reg: ServiceWorkerRegistration) =>
+        reg
+          .showNotification(title, notifOptions)
+          .catch(() => reg.showNotification(title, minimalOptions))
+          .catch(showFallbackNotification);
+
       if (navigator.serviceWorker && typeof navigator.serviceWorker.getRegistration === 'function') {
-        const timeout = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1500));
+        const timeout = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500));
         Promise.race([navigator.serviceWorker.ready.catch(() => null), timeout])
           .then((reg) => {
             if (reg && typeof reg.showNotification === 'function') {
-              return reg.showNotification(title, notifOptions).catch(showFallbackNotification);
+              return showViaReg(reg);
             }
             return navigator.serviceWorker
               .getRegistration()
               .then((existing) =>
                 existing && typeof existing.showNotification === 'function'
-                  ? existing.showNotification(title, notifOptions).catch(showFallbackNotification)
+                  ? showViaReg(existing)
                   : showFallbackNotification()
               )
               .catch(showFallbackNotification);
@@ -997,40 +1113,64 @@ export default function App() {
 
   const handleEnableBackgroundPush = async (): Promise<boolean> => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
-      pushAlert('تنبيه', 'متصفحك الحالي لا يدعم إشعارات الخلفية.', true);
+      const msg =
+        'متصفحك الحالي لا يدعم إشعارات المتصفح/الخلفية. على آيفون أضف الموقع إلى الشاشة الرئيسية أولاً (iOS 16.4+).';
+      setNotifPermission('unsupported');
+      setPushFeedback({ type: 'error', text: msg });
+      pushAlert('تنبيه', msg, true);
       return false;
     }
     setPushBusy(true);
+    setPushFeedback(null);
     try {
       let perm = Notification.permission;
+      setNotifPermission(perm);
       if (perm === 'default') {
         perm = await Notification.requestPermission();
         setNotifPermission(perm);
       }
-      if (perm !== 'granted') {
-        pushAlert(
-          'مطلوب السماح بالإشعارات',
-          'اضغط «سماح / Allow» لإظهار الأذان و«صلِّ على محمد ﷺ» والاستغفار على شريط الموبايل.',
-          true
-        );
+      if (perm === 'denied') {
+        const msg =
+          'تم رفض إذن الإشعارات من المتصفح. افتح إعدادات الموقع (أيقونة القفل بجانب الرابط) ← الإشعارات ← سماح، ثم حدّث الصفحة.';
+        setPushActive(false);
+        setPushFeedback({ type: 'error', text: msg });
+        pushAlert('تم رفض إذن الإشعارات', msg, true);
         return false;
       }
+      if (perm !== 'granted') {
+        const msg =
+          'لم تكتمل الموافقة على إذن الإشعارات. اضغط الزر مجدداً واختر «سماح / Allow».';
+        setPushFeedback({ type: 'warning', text: msg });
+        pushAlert('مطلوب السماح بالإشعارات', msg, true);
+        return false;
+      }
+
+      const swCheck = await waitForActiveServiceWorker(6000);
+      setSwStatus(swCheck.status);
+
       const res = await syncPushSubscription(notifSettings, selectedCity, methodId, true);
       if (res.ok) {
         setPushActive(true);
-        pushAlert(
-          'تم تفعيل إشعارات شريط الموبايل',
-          'ستصلك تنبيهات الأذان و«صلِّ على محمد ﷺ» والاستغفار والنفحات بصوت واهتزاز حتى لو التطبيق مغلق.',
-          false
-        );
+        const msg =
+          'تم تفعيل ومزامنة إشعارات شريط الموبايل والخلفية بنجاح — ستصلك تنبيهات الأذان والأذكار حتى لو التطبيق مغلق.';
+        setPushFeedback({ type: 'success', text: msg });
+        pushAlert('تم تفعيل إشعارات شريط الموبايل', msg, false);
         return true;
       }
       setPushActive(false);
-      pushAlert(
-        'تم تفعيل إشعارات الجهاز',
-        'ستظهر الإشعارات على شريط الجهاز مع الصوت. لإشعارات الخلفية الكاملة عند الإغلاق تأكد من تثبيت التطبيق واتصال الإنترنت.',
-        false
-      );
+      const failMsg =
+        res.errorMessage ||
+        'تعذّر ربط إشعارات الخلفية الآن — ستظل تنبيهات المتصفح المحلية تعمل أثناء فتح الموقع.';
+      setPushFeedback({ type: 'error', text: failMsg });
+      pushAlert('تعذّر تفعيل إشعارات الخلفية', failMsg, false);
+      return false;
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? `فشل تفعيل الإشعارات: ${err.message}`
+          : 'حدث خطأ غير متوقع أثناء تفعيل الإشعارات.';
+      setPushActive(false);
+      setPushFeedback({ type: 'error', text: msg });
       return false;
     } finally {
       setPushBusy(false);
@@ -1048,20 +1188,61 @@ export default function App() {
     voiceId?: NotificationSettings['adhanVoiceId']
   ) => {
     unlockAudioEngine();
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-      const perm = await Notification.requestPermission().catch(() => 'default' as NotificationPermission);
-      setNotifPermission(perm);
-      if (perm === 'granted') {
-        const res = await syncPushSubscription(notifSettings, selectedCity, methodId, true);
-        if (res.ok) setPushActive(true);
+    setPushFeedback(null);
+    if (typeof window === 'undefined' || !('Notification' in window)) {
+      const msg = 'متصفحك الحالي لا يدعم إشعارات المتصفح.';
+      setPushFeedback({ type: 'error', text: msg });
+      pushAlert(title, body, false, { kind });
+      return;
+    }
+
+    let currentPerm = Notification.permission;
+    setNotifPermission(currentPerm);
+    let isPushActiveNow = pushActive;
+
+    if (currentPerm === 'default') {
+      currentPerm = await Notification.requestPermission().catch(
+        () => 'default' as NotificationPermission
+      );
+      setNotifPermission(currentPerm);
+    }
+
+    if (currentPerm === 'denied') {
+      setPushActive(false);
+      setPushFeedback({
+        type: 'error',
+        text: 'إذن الإشعارات محظور من المتصفح — افتح إعدادات الموقع واسمح بالإشعارات ليظهر التنبيه على شريط الموبايل.',
+      });
+    } else if (currentPerm !== 'granted') {
+      setPushFeedback({
+        type: 'warning',
+        text: 'لم يتم منح إذن الإشعارات بعد — اختر «سماح / Allow» لإظهار إشعار شريط الموبايل.',
+      });
+    } else if (!isPushActiveNow) {
+      const res = await syncPushSubscription(notifSettings, selectedCity, methodId, true);
+      if (res.ok) {
+        setPushActive(true);
+        isPushActiveNow = true;
+      } else {
+        setPushFeedback({
+          type: 'warning',
+          text:
+            res.errorMessage ||
+            'إشعارات الخلفية غير مرتبطة حالياً — تم إرسال تجربة محلية عبر المتصفح.',
+        });
       }
     }
+
     const chosenVoice = voiceId ?? notifSettings.adhanVoiceId;
     const isAdhan = kind === 'adhan';
     const isFajr = chosenVoice === 'fajr-alafasy';
-    if (pushActive && Notification.permission === 'granted') {
-      const sent = await sendServerPushTest(kind, chosenVoice, notifSettings.soundEnabled);
-      if (sent) {
+    if (isPushActiveNow && currentPerm === 'granted') {
+      const testRes = await sendServerPushTest(kind, chosenVoice, notifSettings.soundEnabled);
+      if (testRes.ok) {
+        setPushFeedback({
+          type: 'success',
+          text: 'تم إرسال إشعار الخلفية التجريبي من الخادم بنجاح إلى شريط الإشعارات.',
+        });
         const entry: ActiveToast = {
           id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           title,
@@ -1113,6 +1294,10 @@ export default function App() {
         }
         return;
       }
+      setPushFeedback({
+        type: 'warning',
+        text: `${testRes.errorMessage || 'تعذّر إرسال إشعار الخلفية.'} تم تشغيل بديل الإشعار المحلي.`,
+      });
     }
     pushAlert(title, body, false, {
       kind,
@@ -1153,36 +1338,40 @@ export default function App() {
       ) => {
         const fullKey = `${dKey}-${hhmm}-${key}`;
         if (firedRef.current.has(fullKey)) return;
-        firedRef.current.add(fullKey);
+        persistFiredKey(fullKey);
         pushAlert(title, body, skipChime, extra);
       };
 
       const minsNow = current.getHours() * 60 + current.getMinutes();
+      const nowMs = current.getTime();
 
-      // 1. Prayer time alerts & optional auto-Adhan video
+      // 1. Prayer time alerts & optional auto-Adhan video (with 5-min catch-up window on reopen/throttle)
       const prayerKeys = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'] as const;
       prayerKeys.forEach((pk) => {
         if (!notifSettings.prayersEnabled[pk]) return;
-        const target = new Date(todayTimes[pk].getTime() - notifSettings.prayerLeadMinutes * 60 * 1000);
-        const tStr = `${String(target.getHours()).padStart(2, '0')}:${String(target.getMinutes()).padStart(2, '0')}`;
-        // Dedicated 10-minute pre-Adhan reminder alert (اقتربت الصلاة — متبقي ١٠ دقائق)
+        const prayerMs = todayTimes[pk].getTime();
+        const targetMs = prayerMs - notifSettings.prayerLeadMinutes * 60 * 1000;
+        const diffTargetMs = nowMs - targetMs;
+
+        // Dedicated 10-minute pre-Adhan reminder alert (2-min catch-up window, skipped once Adhan arrives)
         if ((notifSettings.tenMinReminderEnabled ?? true) && notifSettings.prayerLeadMinutes !== 10) {
-          const tenTarget = new Date(todayTimes[pk].getTime() - 10 * 60 * 1000);
-          const tenStr = `${String(tenTarget.getHours()).padStart(2, '0')}:${String(tenTarget.getMinutes()).padStart(2, '0')}`;
-          if (hhmm === tenStr) {
-            const tenKey = `${dKey}-${hhmm}-prayer10-${pk}`;
+          const tenTargetMs = prayerMs - 10 * 60 * 1000;
+          const diffTenMs = nowMs - tenTargetMs;
+          if (diffTenMs >= 0 && diffTenMs <= 2 * 60 * 1000 && nowMs < prayerMs) {
+            const tenKey = `${dKey}-prayer10-${pk}`;
             if (!firedRef.current.has(tenKey)) {
-              firedRef.current.add(tenKey);
+              persistFiredKey(tenKey);
               pushAlert(
                 `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
                 `متبقي ١٠ دقائق على أذان ${PRAYER_LABELS[pk]} — استعد للصلاة والوضوء`,
-                false
+                false,
+                { tag: `yaqeen-prayer10-${pk}-${dKey}` }
               );
             }
           }
         }
 
-        if (hhmm === tStr) {
+        if (diffTargetMs >= 0 && diffTargetMs <= 5 * 60 * 1000) {
           const isExactAdhan = notifSettings.prayerLeadMinutes === 0;
           const shouldPlayAdhan = isExactAdhan && notifSettings.adhanAutoPlay;
           const chosenVoice =
@@ -1193,9 +1382,9 @@ export default function App() {
           const msg = isExactAdhan
             ? `حان الآن موعد أذان ${PRAYER_LABELS[pk]} — اضغط لتشغيل فيديو الأذان والدعاء`
             : `متبقي ${notifSettings.prayerLeadMinutes} دقائق على أذان ${PRAYER_LABELS[pk]}`;
-          const fullKey = `${dKey}-${hhmm}-prayer-${pk}`;
+          const fullKey = `${dKey}-prayer-${pk}-${notifSettings.prayerLeadMinutes}`;
           if (!firedRef.current.has(fullKey)) {
-            firedRef.current.add(fullKey);
+            persistFiredKey(fullKey);
             pushAlert(`صلاة ${PRAYER_LABELS[pk]}`, msg, shouldPlayAdhan, {
               requireInteraction: isExactAdhan,
               url: adhanUrl,
@@ -1203,6 +1392,7 @@ export default function App() {
               label: `أذان ${PRAYER_LABELS[pk]}`,
               isFajr: pk === 'fajr',
               voiceId: chosenVoice,
+              tag: `yaqeen-prayer-${pk}-${dKey}`,
               actions: isExactAdhan
                 ? [
                     { action: 'play', title: 'فيديو الأذان' },
@@ -1376,11 +1566,22 @@ export default function App() {
       }
     };
 
+    const onResume = () => {
+      if (document.visibilityState === 'visible') {
+        checkReminders();
+      }
+    };
     const initialTimeout = window.setTimeout(checkReminders, 1500);
     const id = window.setInterval(checkReminders, 20000);
+    window.addEventListener('focus', checkReminders);
+    window.addEventListener('pageshow', checkReminders);
+    document.addEventListener('visibilitychange', onResume);
     return () => {
       window.clearTimeout(initialTimeout);
       window.clearInterval(id);
+      window.removeEventListener('focus', checkReminders);
+      window.removeEventListener('pageshow', checkReminders);
+      document.removeEventListener('visibilitychange', onResume);
     };
   }, [notifSettings, todayTimes, medications, customHabits, hijriOffset]);
 
@@ -2335,25 +2536,32 @@ export default function App() {
         </div>
       )}
 
-      {notifPermission === 'default' && !notifPromptDismissed && (
+      {(notifPermission === 'default' && !notifPromptDismissed) || pushFeedback?.type === 'error' ? (
         <div className="border-b border-[#C9B382]/35 bg-[#FBF6EA]/95 dark:bg-[#151E1A]/95 backdrop-blur-sm">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
             <div className="flex items-center gap-2 text-[#4A402A] dark:text-[#E8DCC0]">
               <Bell className="w-4 h-4 text-[#14533C] dark:text-[#66C7A3] shrink-0" />
-              <span>فعّل إشعارات شريط الهاتف لتصلك تنبيهات الأذان و«صلِّ على محمد ﷺ» والاستغفار بصوت حتى خارج التطبيق.</span>
+              <span>
+                {pushFeedback?.type === 'error'
+                  ? pushFeedback.text
+                  : 'فعّل إشعارات شريط الهاتف لتصلك تنبيهات الأذان و«صلِّ على محمد ﷺ» والاستغفار بصوت حتى خارج التطبيق.'}
+              </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={pushBusy}
-                onClick={handleRequestPermission}
-                className="px-3 py-1.5 rounded-lg bg-[#14533C] text-white font-semibold hover:bg-[#0f422f] transition-colors disabled:opacity-60"
-              >
-                {pushBusy ? 'جارٍ التفعيل...' : 'تفعيل الآن'}
-              </button>
+              {notifPermission !== 'denied' && notifPermission !== 'unsupported' && (
+                <button
+                  type="button"
+                  disabled={pushBusy}
+                  onClick={handleRequestPermission}
+                  className="px-3 py-1.5 rounded-lg bg-[#14533C] text-white font-semibold hover:bg-[#0f422f] transition-colors disabled:opacity-60"
+                >
+                  {pushBusy ? 'جارٍ التفعيل...' : 'تفعيل الآن'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
+                  setPushFeedback(null);
                   setNotifPromptDismissed(true);
                   try {
                     sessionStorage.setItem('yaqeen_notif_prompt_dismissed', '1');
@@ -2369,7 +2577,7 @@ export default function App() {
             </div>
           </div>
         </div>
-      )}
+      ) : null}
 
       {/* Main Content */}
       <main
@@ -3165,6 +3373,8 @@ export default function App() {
         }}
         pushActive={pushActive}
         pushBusy={pushBusy}
+        pushFeedback={pushFeedback}
+        swStatus={swStatus}
         onEnableBackgroundPush={() => {
           void handleEnableBackgroundPush();
         }}
@@ -3419,21 +3629,45 @@ export default function App() {
                 </button>
               </div>
 
-              <div className="px-5 py-3 bg-[#FBF6EA] dark:bg-[#17150F] border-b border-[#C9B382]/30 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-[#5A4E33] dark:text-[#E2CFA3]">
-                  {notifPermission === 'granted'
-                    ? 'إشعارات شريط الهاتف مفعّلة وتعمل في الخلفية.'
-                    : 'فعّل إشعارات الشريط لتصلك على الهاتف حتى خارج التطبيق.'}
-                </span>
-                {notifPermission !== 'granted' && (
-                  <button
-                    type="button"
-                    onClick={handleRequestPermission}
-                    disabled={pushBusy}
-                    className="px-3 py-1.5 rounded-lg bg-[#14533C] text-white font-semibold hover:bg-[#0f422f]"
+              <div className="px-5 py-3 bg-[#FBF6EA] dark:bg-[#17150F] border-b border-[#C9B382]/30 flex flex-col gap-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[#5A4E33] dark:text-[#E2CFA3]">
+                    {notifPermission === 'granted' && pushActive
+                      ? 'إشعارات شريط الهاتف والخلفية مفعّلة بنجاح.'
+                      : notifPermission === 'granted'
+                      ? 'إذن الإشعارات ممنوح — اضغط لإكمال ربط إشعارات الخلفية.'
+                      : notifPermission === 'denied'
+                      ? 'تم رفض إذن الإشعارات من إعدادات المتصفح.'
+                      : notifPermission === 'unsupported'
+                      ? 'المتصفح الحالي لا يدعم إشعارات الشريط.'
+                      : 'فعّل إشعارات الشريط لتصلك على الهاتف حتى خارج التطبيق.'}
+                  </span>
+                  {notifPermission !== 'denied' &&
+                    notifPermission !== 'unsupported' &&
+                    !(notifPermission === 'granted' && pushActive) && (
+                      <button
+                        type="button"
+                        onClick={handleRequestPermission}
+                        disabled={pushBusy}
+                        className="px-3 py-1.5 rounded-lg bg-[#14533C] text-white font-semibold hover:bg-[#0f422f] disabled:opacity-60"
+                      >
+                        {pushBusy ? 'جارٍ التفعيل...' : 'تفعيل إشعارات الشريط'}
+                      </button>
+                    )}
+                </div>
+                {pushFeedback && (
+                  <p
+                    role="alert"
+                    className={`text-[11px] rounded-lg px-2.5 py-1.5 border ${
+                      pushFeedback.type === 'success'
+                        ? 'bg-[#14533C]/10 text-[#14533C] dark:text-[#84D4B5] border-[#14533C]/25'
+                        : pushFeedback.type === 'error'
+                        ? 'bg-rose-500/10 text-rose-700 dark:text-rose-200 border-rose-500/30'
+                        : 'bg-amber-500/10 text-amber-800 dark:text-amber-200 border-amber-500/30'
+                    }`}
                   >
-                    {pushBusy ? 'جارٍ التفعيل...' : 'تفعيل إشعارات الشريط'}
-                  </button>
+                    {pushFeedback.text}
+                  </p>
                 )}
               </div>
 

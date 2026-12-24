@@ -76,7 +76,8 @@ export interface CityInfo {
   country: string;
   lat: number;
   lng: number;
-  timezoneOffset: number; // hours from UTC (fallback if not using local offset)
+  timezoneOffset: number; // hours from UTC (fallback if IANA timezone unavailable)
+  timezone?: string; // IANA timezone ID (e.g. 'Africa/Cairo') for automatic DST
   method: CalculationMethodId;
 }
 

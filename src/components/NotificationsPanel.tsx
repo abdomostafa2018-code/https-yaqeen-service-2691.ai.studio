@@ -45,6 +45,8 @@ interface NotificationsPanelProps {
   onChangeHijriOffset: (offset: number) => void;
   pushActive?: boolean;
   pushBusy?: boolean;
+  pushFeedback?: { type: 'success' | 'error' | 'warning'; text: string } | null;
+  swStatus?: 'checking' | 'ready' | 'missing' | 'unsupported';
   onEnableBackgroundPush?: () => void;
   onTestAdhanNotification?: (voiceId: NotificationSettings['adhanVoiceId']) => void;
 }
@@ -106,6 +108,8 @@ export function NotificationsPanel({
   onChangeHijriOffset,
   pushActive = false,
   pushBusy = false,
+  pushFeedback = null,
+  swStatus = 'checking',
   onEnableBackgroundPush,
   onTestAdhanNotification,
 }: NotificationsPanelProps) {
@@ -325,8 +329,32 @@ export function NotificationsPanel({
                   </button>
                 )}
                 {permission === 'denied' && (
-                  <p className="text-[11px] text-[#F6DF9F]">
-                    الإشعارات محظورة من إعدادات المتصفح. افتح إعدادات الموقع في المتصفح واسمح بالإشعارات لتظهر على الشريط.
+                  <p className="text-[11px] text-[#F6DF9F] bg-black/20 rounded-xl px-3 py-2 border border-[#E2C27A]/40">
+                    الإشعارات محظورة من إعدادات المتصفح. افتح إعدادات الموقع (أيقونة القفل بجانب الرابط) واسمح بالإشعارات ثم حدّث الصفحة.
+                  </p>
+                )}
+                {permission === 'unsupported' && (
+                  <p className="text-[11px] text-[#F6DF9F] bg-black/20 rounded-xl px-3 py-2 border border-[#E2C27A]/40">
+                    هذا المتصفح لا يدعم إشعارات الخلفية حالياً. افتح الموقع في Chrome/Edge/Safari (أو أضِفه للشاشة الرئيسية على آيفون iOS 16.4+).
+                  </p>
+                )}
+                {swStatus === 'missing' && permission !== 'unsupported' && (
+                  <p className="text-[11px] text-[#F6DF9F] bg-black/20 rounded-xl px-3 py-2 border border-[#E2C27A]/40">
+                    عامل الخلفية (Service Worker) غير نشط حالياً — افتح النسخة المنشورة عبر HTTPS وأعد تحميل الصفحة.
+                  </p>
+                )}
+                {pushFeedback && (
+                  <p
+                    role="alert"
+                    className={`text-[11px] rounded-xl px-3 py-2 border leading-relaxed ${
+                      pushFeedback.type === 'success'
+                        ? 'bg-[#66C7A3]/20 text-[#E7FFF5] border-[#66C7A3]/45'
+                        : pushFeedback.type === 'error'
+                        ? 'bg-rose-500/25 text-rose-50 border-rose-300/45'
+                        : 'bg-amber-400/20 text-[#FFF4D1] border-[#E2C27A]/50'
+                    }`}
+                  >
+                    {pushFeedback.text}
                   </p>
                 )}
                 <p className="text-[10.5px] leading-relaxed text-white/80 bg-black/15 rounded-xl px-3 py-2 border border-white/10">
@@ -908,7 +936,26 @@ export function NotificationsPanel({
                 )}
                 {permission === 'denied' && (
                   <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                    تم رفض إشعارات المتصفح — ستصلك التنبيهات الهادئة داخل التطبيق.
+                    تم رفض إشعارات المتصفح من إعدادات الموقع (أيقونة القفل بجانب الرابط). اسمح بالإشعارات ثم حدّث الصفحة.
+                  </p>
+                )}
+                {permission === 'unsupported' && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                    هذا المتصفح لا يدعم إشعارات المتصفح حالياً.
+                  </p>
+                )}
+                {pushFeedback && (
+                  <p
+                    role="alert"
+                    className={`text-[11px] rounded-xl px-3 py-2 border leading-relaxed ${
+                      pushFeedback.type === 'success'
+                        ? 'bg-[#14533C]/10 text-[#14533C] dark:text-[#84D4B5] border-[#14533C]/25'
+                        : pushFeedback.type === 'error'
+                        ? 'bg-rose-500/10 text-rose-700 dark:text-rose-200 border-rose-500/30'
+                        : 'bg-amber-500/10 text-amber-800 dark:text-amber-200 border-amber-500/30'
+                    }`}
+                  >
+                    {pushFeedback.text}
                   </p>
                 )}
               </section>

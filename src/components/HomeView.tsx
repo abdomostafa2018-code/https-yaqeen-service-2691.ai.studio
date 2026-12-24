@@ -322,6 +322,13 @@ export function HomeView({
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const tzHours = -new Date().getTimezoneOffset() / 60;
+        const deviceTz = (() => {
+          try {
+            return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+          } catch {
+            return undefined;
+          }
+        })();
         const customCity: CityInfo = {
           id: 'custom-gps',
           name: 'موقعي الحالي',
@@ -329,6 +336,7 @@ export function HomeView({
           lat: Number(pos.coords.latitude.toFixed(4)),
           lng: Number(pos.coords.longitude.toFixed(4)),
           timezoneOffset: tzHours,
+          timezone: deviceTz,
           method: methodId,
         };
         onSelectCity(customCity);
