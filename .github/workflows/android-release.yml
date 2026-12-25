@@ -384,18 +384,60 @@ jobs:
           echo "Verifying Release APK signature..."
           "$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK"
 
-          # Copy Gradle-signed Release AAB and verify signature with jarsigner
+          # Copy Release AAB, strip any existing META-INF signature files, re-sign with jarsigner, and verify
           cp "$AAB_SRC" "$SIGNED_AAB"
-          echo "Verifying Release AAB signature..."
-          AAB_VERIFY_OUT="$(jarsigner -verify -certs "$SIGNED_AAB" 2>&1)"
-          echo "$AAB_VERIFY_OUT"
-          if ! printf '%s' "$AAB_VERIFY_OUT" | grep -q 'jar verified\.'; then
-            echo "::error::Release AAB signature verification failed (missing 'jar verified.')."
-            exit 1
+          echo "Removing any existing signature files from Release AAB..."
+          set +e
+          zip -d "$SIGNED_AAB" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC'
+          ZIP_EXIT=$?
+          set -e
+          if [ "$ZIP_EXIT" -ne 0 ] && [ "$ZIP_EXIT" -ne 12 ]; then
+            echo "::error::Failed to remove existing META-INF signature files from Release AAB (zip exit code $ZIP_EXIT)."
+            exit "$ZIP_EXIT"
           fi
+
+          echo "Signing Release AAB with jarsigner (SHA256withRSA / SHA-256)..."
+          jarsigner \
+            -keystore "$YAQEEN_KEYSTORE_PATH" \
+            -storepass:env YAQEEN_KEYSTORE_PASSWORD \
+            -keypass:env YAQEEN_KEY_PASSWORD \
+            -sigalg SHA256withRSA \
+            -digestalg SHA-256 \
+            "$SIGNED_AAB" \
+            "$YAQEEN_KEY_ALIAS"
+
+          echo "Verifying Release AAB signature (jarsigner -verify -strict -verbose)..."
+          set +e
+          AAB_VERIFY_OUT="$(jarsigner -verify -strict -verbose "$SIGNED_AAB" 2>&1)"
+          AAB_VERIFY_RC=$?
+          set -e
+
           if printf '%s' "$AAB_VERIFY_OUT" | grep -qi 'jar is unsigned'; then
+            echo "$AAB_VERIFY_OUT"
             echo "::error::Release AAB is unsigned."
             exit 1
+          fi
+          if printf '%s' "$AAB_VERIFY_OUT" | grep -qi 'is signed in JarFile but is not signed in JarInputStream'; then
+            echo "$AAB_VERIFY_OUT"
+            echo "::error::Release AAB signature mismatch between JarFile and JarInputStream."
+            exit 1
+          fi
+          if ! printf '%s' "$AAB_VERIFY_OUT" | grep -q 'jar verified\.'; then
+            echo "$AAB_VERIFY_OUT"
+            echo "::error::Release AAB signature verification failed (exit code $AAB_VERIFY_RC, missing 'jar verified.')."
+            exit 1
+          fi
+          if [ "$AAB_VERIFY_RC" -ne 0 ]; then
+            if [ "$AAB_VERIFY_RC" -eq 4 ] && printf '%s' "$AAB_VERIFY_OUT" | grep -qi 'self-signed'; then
+              printf '%s\n' "$AAB_VERIFY_OUT" | tail -n 30
+              echo "::warning::Release AAB is verified ('jar verified.') with a self-signed certificate warning (normal for Google Play upload keys)."
+            else
+              echo "$AAB_VERIFY_OUT"
+              echo "::error::Release AAB strict verification failed with exit code $AAB_VERIFY_RC."
+              exit "$AAB_VERIFY_RC"
+            fi
+          else
+            printf '%s\n' "$AAB_VERIFY_OUT" | tail -n 30
           fi
 
           ls -lh release-artifacts/
