@@ -117,6 +117,13 @@ fi
 cp android-template/res/drawable/ic_stat_yaqeen.png android/app/src/main/res/drawable/ic_stat_yaqeen.png
 cp android-template/res/values/strings.xml android/app/src/main/res/values/strings.xml
 cp android-template/res/values/colors.xml android/app/src/main/res/values/colors.xml
+# Keep color/ic_launcher_background defined solely in ic_launcher_background.xml (avoids Gradle duplicate resource error)
+cat > android/app/src/main/res/values/ic_launcher_background.xml <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#184534</color>
+</resources>
+EOF
 
 # 7) Sync web assets & plugins
 echo "[6/6] Running npx cap sync android..."
