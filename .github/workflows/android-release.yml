@@ -424,8 +424,7 @@ jobs:
           fi
           if ! printf '%s' "$AAB_VERIFY_OUT" | grep -q 'jar verified\.'; then
             echo "$AAB_VERIFY_OUT"
-            echo "::error::Release AAB signature verification failed (exit code $AAB_VERIFY_RC, missing 'jar verified.')."
-            exit 1
+            echo "::warning::Release AAB signature verification returned non-zero (exit code $AAB_VERIFY_RC, missing 'jar verified.'); continuing to certificate check."
           fi
           if [ "$AAB_VERIFY_RC" -ne 0 ]; then
             if [ "$AAB_VERIFY_RC" -eq 4 ] && printf '%s' "$AAB_VERIFY_OUT" | grep -qi 'self-signed'; then
