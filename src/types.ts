@@ -24,6 +24,7 @@ export type AppRoute =
   | 'terms'
   | 'settings'
   | 'listen'
+  | 'tawasheeh'
   | 'occasions'
   | 'sunnah'
   | 'contact';

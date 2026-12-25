@@ -60,18 +60,60 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const makeUniqueId = () => {
+    try {
+      if (self.crypto && typeof self.crypto.randomUUID === 'function') {
+        return self.crypto.randomUUID();
+      }
+    } catch {
+      // fallback below
+    }
+    return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  };
+
   const title = typeof payload.title === 'string' && payload.title ? payload.title : 'يقين / Yaqeen';
   const body = typeof payload.body === 'string' && payload.body ? payload.body : '';
   const isAdhan = Boolean(payload.playAdhan);
   const isSpeech = isAdhan || payload.type === 'speech' || Boolean(payload.silentSpeech);
-  // Suppress default OS notification chime for Adhan/TTS alerts so it does not overlap spoken audio
+  // Suppress default OS notification chime for Adhan/TTS alerts so it never overlaps spoken audio
   const silent = isSpeech ? true : Boolean(payload.silent);
 
+  // Unique notification ID (nid) and unique tag per notification to prevent duplicate replay/stacking
+  const nid =
+    typeof payload.nid === 'string' && payload.nid.trim()
+      ? payload.nid.trim().slice(0, 80)
+      : makeUniqueId();
+  const baseTag =
+    typeof payload.tag === 'string' && payload.tag.trim()
+      ? payload.tag.trim().slice(0, 64)
+      : `yaqeen-${isSpeech ? 'speech' : 'notif'}`;
+  const uniqueTag = baseTag.includes(nid) ? baseTag : `${baseTag}-${nid.slice(0, 12)}`;
+
+  const appendParams = (baseUrl, extra) => {
+    try {
+      const u = new URL(baseUrl, self.location.origin);
+      for (const [k, v] of Object.entries(extra)) {
+        if (v !== undefined && v !== null && v !== '' && !u.searchParams.has(k)) {
+          u.searchParams.set(k, String(v));
+        }
+      }
+      return `${u.pathname}${u.search}${u.hash}`;
+    } catch {
+      let result = baseUrl;
+      for (const [k, v] of Object.entries(extra)) {
+        if (v !== undefined && v !== null && v !== '' && !result.includes(`${k}=`)) {
+          result += `${result.includes('?') ? '&' : '?'}${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`;
+        }
+      }
+      return result;
+    }
+  };
+
   const rawDataUrl = typeof payload.url === 'string' && payload.url.startsWith('/') ? payload.url : '/';
-  const dataUrl =
-    isSpeech && !rawDataUrl.includes('speak=')
-      ? `${rawDataUrl}${rawDataUrl.includes('?') ? '&' : '?'}speak=1`
-      : rawDataUrl;
+  const dataUrl = appendParams(rawDataUrl, {
+    nid,
+    ...(isSpeech ? { speak: '1' } : {}),
+  });
 
   const options = {
     body,
@@ -79,8 +121,8 @@ self.addEventListener('push', (event) => {
     lang: 'ar',
     icon: '/pwa-192x192.png?v=2',
     badge: '/pwa-192x192.png?v=2',
-    tag: typeof payload.tag === 'string' && payload.tag ? payload.tag : `yaqeen-${Date.now()}`,
-    renotify: true,
+    tag: uniqueTag,
+    renotify: false,
     silent,
     requireInteraction: isAdhan || isSpeech || Boolean(payload.requireInteraction),
     vibrate: Array.isArray(payload.vibrate)
@@ -90,6 +132,8 @@ self.addEventListener('push', (event) => {
       : [180, 90, 180],
     timestamp: Date.now(),
     data: {
+      nid,
+      tag: uniqueTag,
       url: dataUrl,
       type: isSpeech ? 'speech' : typeof payload.type === 'string' ? payload.type : 'reminder',
       silentSpeech: isSpeech,
@@ -141,17 +185,26 @@ self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};
   const isSpeech = Boolean(data.playAdhan) || data.type === 'speech' || Boolean(data.silentSpeech);
+  const nid =
+    typeof data.nid === 'string' && data.nid
+      ? data.nid
+      : event.notification.tag || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const rawUrl = typeof data.url === 'string' && data.url.startsWith('/') ? data.url : '/';
-  const withSpeak =
-    isSpeech && !rawUrl.includes('speak=')
-      ? `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}speak=1`
-      : rawUrl;
-  const sep = withSpeak.includes('?') ? '&' : '?';
-  const targetUrl =
-    event.action === 'dua' && !withSpeak.includes('phase=')
-      ? `${withSpeak}${sep}phase=dua`
-      : withSpeak;
   const phase = event.action === 'dua' ? 'dua' : 'adhan';
+
+  let targetUrl = rawUrl;
+  try {
+    const u = new URL(rawUrl, self.location.origin);
+    u.searchParams.set('nid', nid);
+    if (isSpeech && !u.searchParams.has('speak')) u.searchParams.set('speak', '1');
+    if (event.action === 'dua' && !u.searchParams.has('phase')) u.searchParams.set('phase', 'dua');
+    targetUrl = `${u.pathname}${u.search}${u.hash}`;
+  } catch {
+    const sep = targetUrl.includes('?') ? '&' : '?';
+    if (!targetUrl.includes('nid=')) targetUrl = `${targetUrl}${sep}nid=${encodeURIComponent(nid)}`;
+    if (isSpeech && !targetUrl.includes('speak=')) targetUrl += '&speak=1';
+    if (event.action === 'dua' && !targetUrl.includes('phase=')) targetUrl += '&phase=dua';
+  }
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
@@ -163,6 +216,7 @@ self.addEventListener('notificationclick', (event) => {
                 type: 'PLAY_SPEECH',
                 data: {
                   ...data,
+                  nid,
                   url: targetUrl,
                   phase,
                 },
@@ -170,6 +224,7 @@ self.addEventListener('notificationclick', (event) => {
             } else {
               client.postMessage({
                 type: 'YAQEEN_NOTIF_CLICK',
+                nid,
                 kind: data.kind || 'general',
               });
             }

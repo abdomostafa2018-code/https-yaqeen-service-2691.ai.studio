@@ -1,0 +1,48 @@
+<!--
+  Merge these permissions and attributes into:
+    android/app/src/main/AndroidManifest.xml
+  after running `npx cap add android` locally.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Network access for streaming Quran, Tawasheeh, Radio, and Web Push -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <!-- Android 13+ notifications -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Exact prayer & Adhan alarms (Android 12+ / 14+) -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+
+    <!-- Reschedule local reminders after device reboot (important on Honor MagicOS) -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Keep CPU awake briefly while triggering Adhan / spoken audio -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <!-- Background audio playback for Tawasheeh, Quran, and Radio (Android 14+) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+
+    <!-- Optional gentle vibration for regular reminders -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Prompt user to exempt Yaqeen from aggressive battery killing (Honor MagicOS) -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+
+    <!--
+      Inside <application ...>, set:
+        android:usesCleartextTraffic="false"
+        android:allowBackup="true"
+        android:supportsRtl="true"
+      And declare the media foreground service if using a native MediaSession plugin:
+        <service
+            android:name=".MediaPlaybackService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+    -->
+
+</manifest>

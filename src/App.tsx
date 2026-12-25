@@ -22,6 +22,8 @@ import {
   Loader2,
   RefreshCw,
   Bell,
+  Headphones,
+  WifiOff,
 } from 'lucide-react';
 import type {
   ActiveToast,
@@ -135,6 +137,17 @@ const ListenQuranView = lazy(() => import('./components/ListenQuranView').then((
 const UpcomingOccasionsView = lazy(() => import('./components/UpcomingOccasionsView').then((m) => ({ default: m.UpcomingOccasionsView })));
 const SunnahLibraryView = lazy(() => import('./components/SunnahLibraryView').then((m) => ({ default: m.SunnahLibraryView })));
 const ContactView = lazy(() => import('./components/ContactView').then((m) => ({ default: m.ContactView })));
+const TawasheehView = lazy(() => import('./components/TawasheehView').then((m) => ({ default: m.TawasheehView })));
+import {
+  formatTrackDuration,
+  TAWASHEEH_TRACKS,
+  type TawasheehTrack,
+} from './data/tawasheehData';
+import {
+  getOfflineTawasheehBlobUrl,
+  listOfflineTawasheeh,
+  type OfflineTrackMeta,
+} from './utils/tawasheehOffline';
 
 const DEFAULT_NOTIF_SETTINGS: NotificationSettings = {
   masterEnabled: true,
@@ -282,6 +295,21 @@ export default function App() {
     playAdhan: boolean;
   } | null>(null);
   const speechAudioRef = useRef<HTMLAudioElement | null>(null);
+  // Independent Tawasheeh & Ibtihalat persistent player state
+  const [tawasheehTrack, setTawasheehTrack] = useState<TawasheehTrack | null>(null);
+  const [tawasheehQueue, setTawasheehQueue] = useState<TawasheehTrack[]>(TAWASHEEH_TRACKS);
+  const [tawasheehPlaying, setTawasheehPlaying] = useState(false);
+  const [tawasheehLoading, setTawasheehLoading] = useState(false);
+  const [tawasheehError, setTawasheehError] = useState<string | null>(null);
+  const [tawasheehCurrentTime, setTawasheehCurrentTime] = useState(0);
+  const [tawasheehDuration, setTawasheehDuration] = useState(0);
+  const [tawasheehLoop, setTawasheehLoop] = useState(false);
+  const [tawasheehOfflineMap, setTawasheehOfflineMap] = useState<Record<string, OfflineTrackMeta>>({});
+  const tawasheehAudioRef = useRef<HTMLAudioElement | null>(null);
+  const tawasheehBlobUrlRef = useRef<string | null>(null);
+  const tawasheehAttemptRef = useRef<{ trackId: string; candidates: string[]; idx: number } | null>(null);
+  const tawasheehLoopRef = useRef(false);
+  tawasheehLoopRef.current = tawasheehLoop;
   const [floatingWidgetEnabled, setFloatingWidgetEnabled] = useState<boolean>(() => {
     try {
       return localStorage.getItem('yaqeen_floating_widget_enabled') === '1';
@@ -381,6 +409,10 @@ export default function App() {
       radioAudioRef.current.pause();
       setRadioStatus('idle');
     }
+    if (tawasheehAudioRef.current && !tawasheehAudioRef.current.paused) {
+      tawasheehAudioRef.current.pause();
+      setTawasheehPlaying(false);
+    }
     if (speechAudioRef.current) {
       try {
         speechAudioRef.current.pause();
@@ -446,49 +478,100 @@ export default function App() {
   };
 
   useEffect(() => {
+    const HANDLED_NIDS_KEY = 'yaqeen_handled_nids_v1';
+    const LAST_NID_KEY = 'yaqeen_last_nid_v1';
+    const MAX_HANDLED_NIDS = 50;
+
+    const readHandledNids = (): string[] => {
+      try {
+        const raw = localStorage.getItem(HANDLED_NIDS_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const hasHandledNid = (nid: string): boolean => {
+      if (!nid) return false;
+      try {
+        if (localStorage.getItem(LAST_NID_KEY) === nid) return true;
+      } catch {
+        // ignore
+      }
+      return readHandledNids().includes(nid);
+    };
+
+    const markNidHandled = (nid: string): void => {
+      if (!nid) return;
+      try {
+        localStorage.setItem(LAST_NID_KEY, nid);
+        const existing = readHandledNids().filter((id) => id !== nid);
+        existing.push(nid);
+        localStorage.setItem(
+          HANDLED_NIDS_KEY,
+          JSON.stringify(existing.slice(-MAX_HANDLED_NIDS))
+        );
+      } catch {
+        // ignore
+      }
+    };
+
     try {
       const params = new URLSearchParams(window.location.search);
       const playParam = params.get('playAdhan');
       const speakParam = params.get('speak') === '1';
-      if (playParam || speakParam) {
-        const liveSettings = {
-          ...DEFAULT_NOTIF_SETTINGS,
-          ...loadLS<Partial<NotificationSettings>>('yaqeen_notif_settings', {}),
-        };
-        const prayerParam = params.get('prayer') || playParam || '';
-        const vParam = params.get('voice') as NotificationSettings['adhanVoiceId'] | null;
-        const phaseParam: 'adhan' | 'dua' = params.get('phase') === 'dua' ? 'dua' : 'adhan';
-        const isFajrParam = params.get('isFajr') === '1' || prayerParam === 'fajr';
-        const textParam = params.get('text')?.trim() || undefined;
-        const isValidPrayer =
-          prayerParam === 'fajr' ||
-          prayerParam === 'dhuhr' ||
-          prayerParam === 'asr' ||
-          prayerParam === 'maghrib' ||
-          prayerParam === 'isha';
-        const prayerLabel = isValidPrayer
-          ? `أذان ${PRAYER_LABELS[prayerParam]}`
-          : playParam
-          ? 'أذان الصلاة'
-          : 'تذكير صوتي من يقين';
-        const resolvedVoice =
-          vParam && ADHAN_VOICES.some((v) => v.id === vParam)
-            ? vParam
-            : liveSettings.adhanVoiceId;
+      const nidParam = (params.get('nid') || '').trim();
+      const hasAnySpeechParam = Boolean(playParam || speakParam || nidParam);
 
-        triggerSpokenNotification(
-          {
-            label: prayerLabel,
-            text: textParam,
-            prayer: isValidPrayer ? prayerParam : undefined,
-            isFajr: isFajrParam,
-            voiceId: resolvedVoice,
-            phase: phaseParam,
-            playAdhan: Boolean(playParam),
-          },
-          false
-        );
+      if (hasAnySpeechParam) {
+        // Strict rule: never auto-play audio on normal open, refresh, or already-handled/missing nid
+        const shouldTrigger =
+          Boolean(playParam || speakParam) && Boolean(nidParam) && !hasHandledNid(nidParam);
 
+        if (shouldTrigger) {
+          markNidHandled(nidParam);
+          const liveSettings = {
+            ...DEFAULT_NOTIF_SETTINGS,
+            ...loadLS<Partial<NotificationSettings>>('yaqeen_notif_settings', {}),
+          };
+          const prayerParam = params.get('prayer') || playParam || '';
+          const vParam = params.get('voice') as NotificationSettings['adhanVoiceId'] | null;
+          const phaseParam: 'adhan' | 'dua' = params.get('phase') === 'dua' ? 'dua' : 'adhan';
+          const isFajrParam = params.get('isFajr') === '1' || prayerParam === 'fajr';
+          const textParam = params.get('text')?.trim() || undefined;
+          const isValidPrayer =
+            prayerParam === 'fajr' ||
+            prayerParam === 'dhuhr' ||
+            prayerParam === 'asr' ||
+            prayerParam === 'maghrib' ||
+            prayerParam === 'isha';
+          const prayerLabel = isValidPrayer
+            ? `أذان ${PRAYER_LABELS[prayerParam]}`
+            : playParam
+            ? 'أذان الصلاة'
+            : 'تذكير صوتي من يقين';
+          const resolvedVoice =
+            vParam && ADHAN_VOICES.some((v) => v.id === vParam)
+              ? vParam
+              : liveSettings.adhanVoiceId;
+
+          triggerSpokenNotification(
+            {
+              label: prayerLabel,
+              text: textParam,
+              prayer: isValidPrayer ? prayerParam : undefined,
+              isFajr: isFajrParam,
+              voiceId: resolvedVoice,
+              phase: phaseParam,
+              playAdhan: Boolean(playParam),
+            },
+            false
+          );
+        }
+
+        // Always strip notification params immediately so refreshing never replays
+        params.delete('nid');
         params.delete('playAdhan');
         params.delete('speak');
         params.delete('prayer');
@@ -511,6 +594,17 @@ export default function App() {
       };
       if (msg?.type === 'PLAY_SPEECH') {
         const payload = msg.data || {};
+        const nid =
+          typeof payload.nid === 'string'
+            ? payload.nid.trim()
+            : typeof msg.nid === 'string'
+            ? msg.nid.trim()
+            : '';
+        // Block duplicate / queued replay of the same notification id
+        if (nid) {
+          if (hasHandledNid(nid)) return;
+          markNidHandled(nid);
+        }
         const voiceCandidate = payload.voiceId as NotificationSettings['adhanVoiceId'] | undefined;
         const resolvedVoice =
           voiceCandidate && ADHAN_VOICES.some((v) => v.id === voiceCandidate)
@@ -541,6 +635,11 @@ export default function App() {
           false
         );
       } else if (msg?.type === 'YAQEEN_PLAY_ADHAN') {
+        const nid = typeof msg.nid === 'string' ? msg.nid.trim() : '';
+        if (nid) {
+          if (hasHandledNid(nid)) return;
+          markNidHandled(nid);
+        }
         // Backward compatibility with already-shown older Adhan notifications
         triggerSpokenNotification(
           {
@@ -553,8 +652,21 @@ export default function App() {
           false
         );
       } else if (msg?.type === 'YAQEEN_NOTIF_CLICK') {
-        unlockAudioEngine();
-        if (liveSettings.soundEnabled) playGentleChime(liveSettings.adhanVolume);
+        const nid =
+          typeof msg.data?.nid === 'string'
+            ? msg.data.nid.trim()
+            : typeof msg.nid === 'string'
+            ? msg.nid.trim()
+            : '';
+        if (nid) {
+          if (hasHandledNid(nid)) return;
+          markNidHandled(nid);
+        }
+        // Do not chime over silent speech notifications
+        if (!msg.data?.isSpeech) {
+          unlockAudioEngine();
+          if (liveSettings.soundEnabled) playGentleChime(liveSettings.adhanVolume);
+        }
       }
     };
     navigator.serviceWorker?.addEventListener('message', onSwMessage);
@@ -2048,17 +2160,207 @@ export default function App() {
     };
   }, []);
 
+  const refreshTawasheehOffline = async () => {
+    const map = await listOfflineTawasheeh();
+    setTawasheehOfflineMap(map);
+  };
+
+  useEffect(() => {
+    void refreshTawasheehOffline();
+  }, []);
+
+  const revokeTawasheehBlob = () => {
+    if (tawasheehBlobUrlRef.current) {
+      try {
+        URL.revokeObjectURL(tawasheehBlobUrlRef.current);
+      } catch {
+        // ignore
+      }
+      tawasheehBlobUrlRef.current = null;
+    }
+  };
+
+  const handlePlayTawasheeh = (track: TawasheehTrack, playlist?: TawasheehTrack[]) => {
+    const audio = tawasheehAudioRef.current;
+    if (!audio) return;
+    stopAllAppAudio('tawasheeh');
+    if (playlist && playlist.length > 0) {
+      setTawasheehQueue(playlist);
+    }
+    setTawasheehTrack(track);
+    setTawasheehError(null);
+    setTawasheehLoading(true);
+    setTawasheehCurrentTime(0);
+    setTawasheehDuration(track.durationSec || 0);
+    revokeTawasheehBlob();
+
+    const onlineCandidates = [track.url, toAudioProxyUrl(track.url)];
+    const attempt = { trackId: track.id, candidates: onlineCandidates, idx: 0 };
+    tawasheehAttemptRef.current = attempt;
+
+    const playCandidate = (startIdx: number) => {
+      if (tawasheehAttemptRef.current !== attempt) return;
+      if (startIdx >= attempt.candidates.length) {
+        setTawasheehPlaying(false);
+        setTawasheehLoading(false);
+        setTawasheehError('تعذّر تشغيل المقطع الآن — تحقق من الإنترنت أو حمّله للاستماع بدون نت.');
+        return;
+      }
+      attempt.idx = startIdx;
+      audio.preload = 'auto';
+      audio.src = attempt.candidates[startIdx];
+      audio
+        .play()
+        .then(() => {
+          if (tawasheehAttemptRef.current !== attempt) return;
+          setTawasheehPlaying(true);
+          setTawasheehLoading(false);
+          setTawasheehError(null);
+        })
+        .catch((err) => {
+          if (err?.name === 'AbortError' || tawasheehAttemptRef.current !== attempt) return;
+          playCandidate(startIdx + 1);
+        });
+    };
+
+    const isSavedOffline = Boolean(tawasheehOfflineMap[track.id]);
+    if (isSavedOffline || !navigator.onLine) {
+      void (async () => {
+        const blobUrl = await getOfflineTawasheehBlobUrl(track.url);
+        if (tawasheehAttemptRef.current !== attempt) {
+          if (blobUrl) URL.revokeObjectURL(blobUrl);
+          return;
+        }
+        if (blobUrl) {
+          tawasheehBlobUrlRef.current = blobUrl;
+          attempt.idx = attempt.candidates.length;
+          audio.src = blobUrl;
+          audio.load();
+          audio
+            .play()
+            .then(() => {
+              if (tawasheehAttemptRef.current !== attempt) return;
+              setTawasheehPlaying(true);
+              setTawasheehLoading(false);
+              setTawasheehError(null);
+            })
+            .catch(() => {
+              setTawasheehPlaying(false);
+              setTawasheehLoading(false);
+              setTawasheehError('تعذّر تشغيل النسخة المحفوظة.');
+            });
+          return;
+        }
+        if (!navigator.onLine) {
+          setTawasheehPlaying(false);
+          setTawasheehLoading(false);
+          setTawasheehError('أنت غير متصل بالإنترنت وهذا المقطع غير محفوظ بدون نت.');
+          return;
+        }
+        playCandidate(0);
+      })();
+      return;
+    }
+
+    playCandidate(0);
+  };
+
+  const handleToggleTawasheehPlay = () => {
+    const audio = tawasheehAudioRef.current;
+    if (!audio || !tawasheehTrack) return;
+    if (tawasheehPlaying) {
+      audio.pause();
+      setTawasheehPlaying(false);
+    } else {
+      stopAllAppAudio('tawasheeh');
+      setTawasheehLoading(true);
+      audio
+        .play()
+        .then(() => {
+          setTawasheehPlaying(true);
+          setTawasheehLoading(false);
+          setTawasheehError(null);
+        })
+        .catch(() => {
+          setTawasheehPlaying(false);
+          setTawasheehLoading(false);
+          setTawasheehError('تعذّر تشغيل المقطع الآن.');
+        });
+    }
+  };
+
+  const handleStepTawasheeh = (delta: number) => {
+    const list = tawasheehQueue.length > 0 ? tawasheehQueue : TAWASHEEH_TRACKS;
+    if (!tawasheehTrack || list.length === 0) return;
+    const idx = list.findIndex((t) => t.id === tawasheehTrack.id);
+    const nextIdx = (idx + delta + list.length) % list.length;
+    handlePlayTawasheeh(list[nextIdx], list);
+  };
+
+  const handleSeekTawasheeh = (sec: number) => {
+    const audio = tawasheehAudioRef.current;
+    if (!audio || !Number.isFinite(sec)) return;
+    audio.currentTime = Math.max(0, sec);
+    setTawasheehCurrentTime(Math.max(0, sec));
+  };
+
+  const handleCloseTawasheeh = () => {
+    tawasheehAttemptRef.current = null;
+    if (tawasheehAudioRef.current) {
+      tawasheehAudioRef.current.pause();
+      tawasheehAudioRef.current.removeAttribute('src');
+      tawasheehAudioRef.current.load();
+    }
+    revokeTawasheehBlob();
+    setTawasheehPlaying(false);
+    setTawasheehLoading(false);
+    setTawasheehError(null);
+    setTawasheehTrack(null);
+  };
+
+  // Sync MediaSession metadata & lock-screen controls for Tawasheeh background playback
+  useEffect(() => {
+    if (!tawasheehTrack || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: tawasheehTrack.title,
+        artist: tawasheehTrack.artistName,
+        album: 'يقين — تواشيح وابتهالات',
+        artwork: [
+          { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+        ],
+      });
+      navigator.mediaSession.playbackState = tawasheehPlaying ? 'playing' : 'paused';
+      navigator.mediaSession.setActionHandler('play', () => {
+        tawasheehAudioRef.current?.play().catch(() => undefined);
+      });
+      navigator.mediaSession.setActionHandler('pause', () => {
+        tawasheehAudioRef.current?.pause();
+      });
+      navigator.mediaSession.setActionHandler('previoustrack', () => handleStepTawasheeh(-1));
+      navigator.mediaSession.setActionHandler('nexttrack', () => handleStepTawasheeh(1));
+      navigator.mediaSession.setActionHandler('stop', () => handleCloseTawasheeh());
+    } catch {
+      // ignore unsupported MediaSession handlers
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tawasheehTrack, tawasheehPlaying]);
+
   useEffect(() => {
     const onStopOtherAudio = (e: Event) => {
       const source = (e as CustomEvent<{ source?: string }>).detail?.source;
-      if (source === 'global-audio') return;
-      if (audioRef.current && !audioRef.current.paused) {
+      if (source !== 'global-audio' && audioRef.current && !audioRef.current.paused) {
         audioRef.current.pause();
         setIsAudioPlaying(false);
       }
-      if (radioAudioRef.current && !radioAudioRef.current.paused) {
+      if (source !== 'radio' && radioAudioRef.current && !radioAudioRef.current.paused) {
         radioAudioRef.current.pause();
         setRadioStatus('idle');
+      }
+      if (source !== 'tawasheeh' && tawasheehAudioRef.current && !tawasheehAudioRef.current.paused) {
+        tawasheehAudioRef.current.pause();
+        setTawasheehPlaying(false);
       }
     };
     window.addEventListener(YA_STOP_AUDIO_EVENT, onStopOtherAudio);
@@ -2329,6 +2631,7 @@ export default function App() {
   const navItems: { id: AppRoute; label: string }[] = [
     { id: 'home', label: 'الرئيسية' },
     { id: 'listen', label: 'استمع' },
+    { id: 'tawasheeh', label: 'تواشيح' },
     { id: 'mushaf', label: 'المصحف' },
     { id: 'sunnah', label: 'السنن' },
     { id: 'occasions', label: 'المناسبات' },
@@ -2371,6 +2674,52 @@ export default function App() {
           } else {
             setRadioStatus('error');
             setRadioErrorMsg('تعذّر تشغيل البث المباشر الآن — تأكد من الإنترنت أو اضغط إعادة المحاولة.');
+          }
+        }}
+      />
+      {/* Hidden Persistent Tawasheeh & Ibtihalat Audio Element */}
+      <audio
+        ref={tawasheehAudioRef}
+        preload="none"
+        onPlaying={() => {
+          setTawasheehPlaying(true);
+          setTawasheehLoading(false);
+          setTawasheehError(null);
+        }}
+        onPause={() => setTawasheehPlaying(false)}
+        onWaiting={() => setTawasheehLoading(true)}
+        onCanPlay={() => setTawasheehLoading(false)}
+        onTimeUpdate={(e) => setTawasheehCurrentTime(e.currentTarget.currentTime || 0)}
+        onLoadedMetadata={(e) => {
+          if (Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0) {
+            setTawasheehDuration(e.currentTarget.duration);
+          }
+        }}
+        onEnded={() => {
+          if (tawasheehLoopRef.current && tawasheehAudioRef.current) {
+            tawasheehAudioRef.current.currentTime = 0;
+            tawasheehAudioRef.current.play().catch(() => setTawasheehPlaying(false));
+          } else {
+            handleStepTawasheeh(1);
+          }
+        }}
+        onError={() => {
+          const attempt = tawasheehAttemptRef.current;
+          const audio = tawasheehAudioRef.current;
+          if (!attempt || !audio) return;
+          const nextIdx = attempt.idx + 1;
+          if (nextIdx < attempt.candidates.length) {
+            attempt.idx = nextIdx;
+            audio.src = attempt.candidates[nextIdx];
+            audio.play().catch(() => {
+              setTawasheehPlaying(false);
+              setTawasheehLoading(false);
+              setTawasheehError('تعذّر تشغيل المقطع الآن.');
+            });
+          } else {
+            setTawasheehPlaying(false);
+            setTawasheehLoading(false);
+            setTawasheehError('تعذّر تشغيل المقطع الآن — تحقق من الإنترنت أو احفظه بدون نت.');
           }
         }}
       />
@@ -2581,6 +2930,9 @@ export default function App() {
                   <span className="text-[8px] font-bold px-1 rounded bg-[#D4B46E] text-[#111A16]">NEW</span>
                 )}
               </button>
+              <button type="button" onClick={() => handleNavigate('tawasheeh')} className="text-right px-3 py-2 rounded-lg bg-[#14533C]/10 text-[#14533C] dark:text-[#66C7A3] font-medium flex items-center justify-between">
+                <span>تواشيح وابتهالات</span>
+              </button>
               <button type="button" onClick={() => handleNavigate('sunnah')} className="text-right px-3 py-2 rounded-lg bg-[#14533C]/10 text-[#14533C] dark:text-[#66C7A3] font-medium flex items-center justify-between">
                 <span>كتب السنن التسعة</span>
                 {isBadgeNew('sunnah') && (
@@ -2750,7 +3102,7 @@ export default function App() {
       {/* Main Content */}
       <main
         className={`yaqeen-main flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-9 ${
-          currentTrack || radioStation ? 'pb-28' : ''
+          currentTrack || radioStation || tawasheehTrack ? 'pb-28' : ''
         }`}
       >
         {/* Persistent Sticky Floating Back Arrow — moves with you while scrolling */}
@@ -3018,6 +3370,18 @@ export default function App() {
                 setIsAudioLoading(false);
               }
             }}
+          />
+        )}
+
+        {route === 'tawasheeh' && (
+          <TawasheehView
+            currentTrack={tawasheehTrack}
+            isPlaying={tawasheehPlaying}
+            isLoading={tawasheehLoading}
+            offlineMap={tawasheehOfflineMap}
+            onRefreshOffline={refreshTawasheehOffline}
+            onPlayTrack={handlePlayTawasheeh}
+            onTogglePlay={handleToggleTawasheehPlay}
           />
         )}
 
@@ -3459,6 +3823,108 @@ export default function App() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Persistent Bottom Tawasheeh & Ibtihalat Mini-Player */}
+      {tawasheehTrack && !currentTrack && !radioStation && (
+        <div className="yaqeen-bottom-bar fixed bottom-0 inset-x-0 z-40 bg-[#0E281F]/96 text-white backdrop-blur-md border-t border-[#E2C27A]/35 px-4 py-3 shadow-2xl">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => handleStepTawasheeh(-1)}
+                className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center shrink-0"
+                aria-label="الابتهال السابق"
+              >
+                <SkipForward className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleTawasheehPlay}
+                className="w-10 h-10 rounded-full bg-[#E2C27A] text-[#111A16] flex items-center justify-center shrink-0 hover:bg-[#edd292]"
+                aria-label={tawasheehPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
+              >
+                {tawasheehLoading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : tawasheehPlaying ? (
+                  <Pause className="w-4 h-4" />
+                ) : (
+                  <Play className="w-4 h-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleStepTawasheeh(1)}
+                className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center shrink-0"
+                aria-label="الابتهال التالي"
+              >
+                <SkipBack className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNavigate('tawasheeh')}
+                className="text-right min-w-0 flex-1"
+              >
+                <div className="text-sm font-semibold truncate flex items-center gap-1.5">
+                  <Headphones className="w-3.5 h-3.5 text-[#E2C27A] shrink-0" />
+                  <span className="truncate">{tawasheehTrack.title}</span>
+                  {tawasheehOfflineMap[tawasheehTrack.id] && (
+                    <span className="inline-flex items-center gap-0.5 text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-200 shrink-0">
+                      <WifiOff className="w-2.5 h-2.5" />
+                      بدون نت
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-white/75 truncate">
+                  {tawasheehTrack.artistName}
+                </div>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
+              <span className="text-[10px] tabular-nums text-white/75">
+                {formatTrackDuration(tawasheehCurrentTime)}
+              </span>
+              <input
+                type="range"
+                min={0}
+                max={Math.max(1, tawasheehDuration || tawasheehTrack.durationSec || 1)}
+                step={1}
+                value={Math.min(tawasheehCurrentTime, Math.max(1, tawasheehDuration || tawasheehTrack.durationSec || 1))}
+                onChange={(e) => handleSeekTawasheeh(Number(e.target.value))}
+                className="flex-1 sm:w-36 accent-[#E2C27A]"
+                aria-label="موضع التشغيل"
+              />
+              <span className="text-[10px] tabular-nums text-white/75">
+                {formatTrackDuration(tawasheehDuration || tawasheehTrack.durationSec)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setTawasheehLoop((v) => !v)}
+                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                  tawasheehLoop ? 'bg-[#E2C27A] text-[#111A16]' : 'hover:bg-white/10 text-white/80'
+                }`}
+                aria-label="تكرار الابتهال"
+                title="تكرار الابتهال"
+              >
+                <Repeat className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleCloseTawasheeh}
+                className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center shrink-0"
+                aria-label="إغلاق مشغل التواشيح"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+          {tawasheehError && (
+            <p className="max-w-7xl mx-auto mt-1 text-xs text-amber-200 text-center">
+              {tawasheehError}
+            </p>
+          )}
         </div>
       )}
 

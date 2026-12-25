@@ -267,6 +267,7 @@ export function StaticInfoViews({ page, onNavigate }: StaticInfoViewsProps) {
     const links: { label: string; route: AppRoute }[] = [
       { label: 'الرئيسية ومواقيت الصلاة', route: 'home' },
       { label: 'استمع للقرآن الكريم (مصر والسعودية ومحمد عبادة)', route: 'listen' },
+      { label: 'تواشيح وابتهالات (طوبار والنقشبندي بدون نت)', route: 'tawasheeh' },
       { label: 'المناسبات القادمة (عد تنازلي حي)', route: 'occasions' },
       { label: 'كتب السنن النبوية (الأمهات التسع)', route: 'sunnah' },
       { label: 'المصحف الشريف والصوتيات', route: 'mushaf' },

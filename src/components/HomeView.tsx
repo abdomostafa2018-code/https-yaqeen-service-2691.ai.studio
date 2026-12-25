@@ -28,6 +28,7 @@ import {
   Award,
   CircleDot,
   Settings,
+  Headphones,
 } from 'lucide-react';
 import type {
   AppRoute,
@@ -1026,6 +1027,14 @@ export function HomeView({
               icon: Radio,
               isNew: checkNew('listen'),
               action: () => onNavigate('listen'),
+            },
+            {
+              badgeId: 'tawasheeh',
+              title: 'تواشيح وابتهالات',
+              desc: 'ابتهالات وتواشيح كاملة للشيخ نصر الدين طوبار والشيخ سيد النقشبندي مع إمكانية التحميل والاستماع بدون نت.',
+              icon: Headphones,
+              isNew: true,
+              action: () => onNavigate('tawasheeh'),
             },
             {
               badgeId: 'occasions',

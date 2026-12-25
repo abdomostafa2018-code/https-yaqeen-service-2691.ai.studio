@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copy or merge into:
+    android/app/src/main/res/values/strings.xml
+-->
+<resources>
+    <string name="app_name">يقين / Yaqeen</string>
+    <string name="title_activity_main">يقين / Yaqeen</string>
+    <string name="package_name">studio.yaqeen.app</string>
+    <string name="custom_url_scheme">studio.yaqeen.app</string>
+
+    <!-- Notification Channels -->
+    <string name="yaqeen_channel_reminders_name">تذكيرات يقين اليومية</string>
+    <string name="yaqeen_channel_reminders_desc">تنبيهات الأذكار والورد اليومي والتذكير بالصلاة على النبي ﷺ</string>
+    <string name="yaqeen_channel_speech_name">الأذان والنطق الصوتي</string>
+    <string name="yaqeen_channel_speech_desc">قناة صامتة من نغمة النظام حتى لا تتداخل مع صوت الأذان أو النطق</string>
+    <string name="yaqeen_channel_media_name">مشغل الصوت في الخلفية</string>
+    <string name="yaqeen_channel_media_desc">التحكم في تشغيل التواشيح والقرآن والإذاعة في الخلفية</string>
+</resources>
