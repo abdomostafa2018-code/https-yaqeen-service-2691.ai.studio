@@ -117,9 +117,16 @@ jobs:
           echo "Verified: public/sw-notifications.js == dist/sw-notifications.js"
 
       - name: Run Capacitor Android setup script
+        shell: bash
+        env:
+          CI: 'true'
+          SKIP_BUILD: '1'
         run: |
+          set -euo pipefail
           chmod +x android-template/setup-android.sh
           bash android-template/setup-android.sh
+          test -d android/app/src/main
+          test -x android/gradlew
 
       - name: Merge AndroidManifest.additions.xml into AndroidManifest.xml
         run: |

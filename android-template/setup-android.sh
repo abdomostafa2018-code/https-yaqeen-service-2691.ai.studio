@@ -1,32 +1,56 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Always resolve repo root regardless of caller's current directory
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT_DIR"
+
 echo "=== Yaqeen / يقين (3.4.0) — Capacitor Android Setup ==="
 
 # 1) Ensure Java / Android SDK hints are clear
 if ! command -v java >/dev/null 2>&1; then
-  echo "WARNING: Java JDK not found in PATH. Install JDK 17+ (or Android Studio) before running Gradle release builds."
+  echo "WARNING: Java JDK not found in PATH. Install JDK 21 (or Android Studio) before running Gradle release builds."
 fi
 
-# 2) Build production web bundle and verify sw-notifications.js parity
-echo "[1/6] Building web bundle (dist/)..."
-npm run build
-if [ -f public/sw-notifications.js ] && [ -f dist/sw-notifications.js ]; then
-  cmp -s public/sw-notifications.js dist/sw-notifications.js || cp public/sw-notifications.js dist/sw-notifications.js
+# 2) Build production web bundle (skip if CI already built dist/) and verify sw-notifications.js parity
+if [ "${SKIP_BUILD:-0}" = "1" ] && [ -d "dist" ] && [ -f "dist/index.html" ]; then
+  echo "[1/6] Skipping npm run build (SKIP_BUILD=1 and dist/ already exists)..."
+else
+  echo "[1/6] Building web bundle (dist/)..."
+  npm run build
+fi
+
+if [ -f "public/sw-notifications.js" ]; then
+  if [ -f "dist/sw-notifications.js" ]; then
+    cmp -s public/sw-notifications.js dist/sw-notifications.js || cp public/sw-notifications.js dist/sw-notifications.js
+  else
+    cp public/sw-notifications.js dist/sw-notifications.js
+  fi
   echo "      Verified public/sw-notifications.js == dist/sw-notifications.js"
 fi
 
-# 3) Install Capacitor packages locally
+# 3) Install Capacitor 7 packages (matches Java 21 + Android SDK 35) with --legacy-peer-deps
 echo "[2/6] Installing Capacitor packages..."
-npm install @capacitor/core @capacitor/android @capacitor/local-notifications @capacitor/splash-screen
-npm install -D @capacitor/cli @capacitor/assets
+npm install --no-audit --no-fund --legacy-peer-deps \
+  @capacitor/core@^7 \
+  @capacitor/android@^7 \
+  @capacitor/local-notifications@^7 \
+  @capacitor/splash-screen@^7
+npm install --no-audit --no-fund --legacy-peer-deps -D \
+  @capacitor/cli@^7 \
+  @capacitor/assets
 
-# 4) Create native android/ project if missing
+# 4) Create native android/ project non-interactively if missing
 if [ ! -d "android" ]; then
   echo "[3/6] Creating android/ project via Capacitor..."
-  npx cap add android
+  CI=true npx --no-install cap add android
 else
   echo "[3/6] android/ already exists — skipping cap add."
+fi
+
+if [ -f "android/gradlew" ]; then
+  chmod +x android/gradlew
 fi
 
 # 5) Copy Yaqeen resources (ic_stat_yaqeen, strings.xml, colors.xml)
@@ -38,12 +62,35 @@ cp android-template/res/values/colors.xml android/app/src/main/res/values/colors
 
 # 6) Generate launcher icons & splash screen matching official Yaqeen green (#184534)
 echo "[5/6] Generating Android launcher icons and splash screens..."
-npx @capacitor/assets generate --android --iconBackgroundColor '#184534' --splashBackgroundColor '#184534' || \
-  echo "WARNING: @capacitor/assets failed — copy public/pwa-512x512.png into res/mipmap-* manually."
+TEMP_ASSETS_CREATED=0
+if [ ! -d "assets" ] && [ -f "public/pwa-512x512.png" ]; then
+  mkdir -p assets
+  cp public/pwa-512x512.png assets/icon.png
+  cp public/pwa-512x512.png assets/icon-only.png
+  cp public/pwa-512x512.png assets/splash.png
+  TEMP_ASSETS_CREATED=1
+fi
+
+npx --no-install @capacitor/assets generate --android --iconBackgroundColor '#184534' --splashBackgroundColor '#184534' || \
+  echo "WARNING: @capacitor/assets skipped — default launcher icons kept."
+
+if [ "$TEMP_ASSETS_CREATED" = "1" ]; then
+  rm -rf assets
+fi
+
+# Re-assert Yaqeen notification icon/strings/colors after asset generator
+cp android-template/res/drawable/ic_stat_yaqeen.png android/app/src/main/res/drawable/ic_stat_yaqeen.png
+cp android-template/res/values/strings.xml android/app/src/main/res/values/strings.xml
+cp android-template/res/values/colors.xml android/app/src/main/res/values/colors.xml
 
 # 7) Sync web assets & plugins
 echo "[6/6] Running npx cap sync android..."
-npx cap sync android
+CI=true npx --no-install cap sync android
+
+# Verify Android SDK hint when running in CI with ANDROID_HOME
+if [ -n "${ANDROID_HOME:-}" ] && [ ! -f "android/local.properties" ]; then
+  printf 'sdk.dir=%s\n' "$ANDROID_HOME" > android/local.properties
+fi
 
 echo ""
 echo "=== Setup Complete ==="
