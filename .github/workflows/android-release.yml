@@ -39,7 +39,58 @@ jobs:
           java-version: '21'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_ROOT"
+
+          # Locate existing sdkmanager or install official Google cmdline-tools
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/bin/sdkmanager" \
+            $(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null || true); do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "cmdline-tools not found — downloading official Android commandlinetools..."
+            CMDLINE_ZIP="$RUNNER_TEMP/commandlinetools-linux.zip"
+            CMDLINE_TMP="$RUNNER_TEMP/cmdline-tools-extract"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$CMDLINE_ZIP"
+            rm -rf "$CMDLINE_TMP" "$SDK_ROOT/cmdline-tools/latest"
+            mkdir -p "$CMDLINE_TMP" "$SDK_ROOT/cmdline-tools"
+            unzip -q "$CMDLINE_ZIP" -d "$CMDLINE_TMP"
+            mv "$CMDLINE_TMP/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf "$CMDLINE_ZIP" "$CMDLINE_TMP"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          # Export SDK paths for all subsequent steps
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          echo "Using ANDROID_HOME=$SDK_ROOT"
+          echo "Using sdkmanager=$SDKMANAGER"
+
+          # Accept all SDK licenses (disable pipefail temporarily so 'yes' SIGPIPE does not fail)
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null
+          set -o pipefail
+
+          # Install required platform-tools, Android 34/35 platforms, and matching build-tools
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "platforms;android-34" \
+            "build-tools;35.0.0" \
+            "build-tools;34.0.0"
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
