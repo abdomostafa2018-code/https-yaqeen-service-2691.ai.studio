@@ -13,7 +13,8 @@ import {
   Copy,
   Link2,
 } from 'lucide-react';
-const yaqeenLogoUrl = '/pwa-192x192.png?v=2';
+import { getSaveCardTheme, YAQEEN_LOGO_URL } from '../utils/brandTheme';
+const yaqeenLogoUrl = YAQEEN_LOGO_URL;
 import { toArabicIndic } from '../data/quranData';
 import { saveCardAsImage } from '../utils/saveCardImage';
 
@@ -435,23 +436,24 @@ export function DeceasedSadaqahView() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const theme = getSaveCardTheme();
     const grad = ctx.createLinearGradient(0, 0, 1080, 1520);
-    grad.addColorStop(0, '#051F17');
-    grad.addColorStop(0.5, '#0F3F2E');
-    grad.addColorStop(1, '#14533C');
+    grad.addColorStop(0, theme.bgStart);
+    grad.addColorStop(0.5, theme.bgMid);
+    grad.addColorStop(1, theme.bgEnd);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 1080, 1520);
 
-    ctx.strokeStyle = 'rgba(226, 194, 122, 0.55)';
+    ctx.strokeStyle = theme.borderOuter;
     ctx.lineWidth = 4;
     ctx.strokeRect(44, 44, 992, 1432);
-    ctx.strokeStyle = 'rgba(226, 194, 122, 0.22)';
+    ctx.strokeStyle = theme.borderInner;
     ctx.lineWidth = 1.5;
     ctx.strokeRect(60, 60, 960, 1400);
 
     ctx.direction = 'rtl';
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#E2C27A';
+    ctx.fillStyle = theme.accentText;
     ctx.font = '700 32px "IBM Plex Sans Arabic", "Cairo", sans-serif';
     ctx.fillText('صدقة جارية شاملة · دعاء • مسبحة • قرآن', 540, 126);
 
@@ -467,7 +469,7 @@ export function DeceasedSadaqahView() {
           ctx.clip();
           ctx.drawImage(img, 448, 173, 184, 184);
           ctx.restore();
-          ctx.strokeStyle = '#E2C27A';
+          ctx.strokeStyle = theme.logoRing;
           ctx.lineWidth = 4;
           ctx.beginPath();
           ctx.arc(540, 265, 95, 0, Math.PI * 2);
@@ -480,29 +482,29 @@ export function DeceasedSadaqahView() {
       yCursor = 425;
     }
 
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = theme.titleColor;
     ctx.font = '700 52px "Amiri", serif';
     ctx.fillText(entry.name || 'إلى روح فقيدنا الغالي', 540, yCursor);
 
     if (entry.relation) {
-      ctx.fillStyle = 'rgba(255,255,255,0.82)';
+      ctx.fillStyle = theme.textMuted;
       ctx.font = '400 26px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText(entry.relation, 540, yCursor + 48);
     }
 
     // Section 1: Dua box
     const duaBoxY = yCursor + 88;
-    ctx.fillStyle = 'rgba(255,255,255,0.06)';
-    ctx.strokeStyle = 'rgba(226,194,122,0.35)';
+    ctx.fillStyle = theme.panelBg;
+    ctx.strokeStyle = theme.panelBorder;
     ctx.lineWidth = 2;
     ctx.fillRect(92, duaBoxY, 896, 330);
     ctx.strokeRect(92, duaBoxY, 896, 330);
 
-    ctx.fillStyle = '#E2C27A';
+    ctx.fillStyle = theme.accentText;
     ctx.font = '700 24px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText('١ · الدعاء للمتوفي', 540, duaBoxY + 46);
 
-    ctx.fillStyle = '#F7F1E1';
+    ctx.fillStyle = theme.textColor;
     ctx.font = '400 30px "Amiri", serif';
     const duaLines = wrapLines(ctx, entry.duaText, 820);
     let ly = duaBoxY + 102;
@@ -513,20 +515,20 @@ export function DeceasedSadaqahView() {
 
     // Section 2: Quran & Khatmah box
     const quranBoxY = duaBoxY + 358;
-    ctx.fillStyle = 'rgba(255,255,255,0.06)';
-    ctx.strokeStyle = 'rgba(226,194,122,0.35)';
+    ctx.fillStyle = theme.panelBg;
+    ctx.strokeStyle = theme.panelBorder;
     ctx.fillRect(92, quranBoxY, 896, 215);
     ctx.strokeRect(92, quranBoxY, 896, 215);
 
-    ctx.fillStyle = '#E2C27A';
+    ctx.fillStyle = theme.accentText;
     ctx.font = '700 24px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText('٢ · الآيات القرآنية وختمة القرآن', 540, quranBoxY + 44);
 
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = theme.textColor;
     ctx.font = '600 28px "Amiri", serif';
     ctx.fillText('﴿ بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ • قُلْ هُوَ اللَّهُ أَحَدٌ • اللَّهُ الصَّمَدُ ﴾', 540, quranBoxY + 96);
 
-    ctx.fillStyle = '#D6EFE3';
+    ctx.fillStyle = theme.textMuted;
     ctx.font = '500 23px "IBM Plex Sans Arabic", sans-serif';
     const qLines = wrapLines(ctx, entry.quranNote || 'قراءة سورة الفاتحة والإخلاص وإهداء أجرها للمتوفي', 820);
     ctx.fillText(qLines[0] || '', 540, quranBoxY + 148);
@@ -534,16 +536,16 @@ export function DeceasedSadaqahView() {
 
     // Section 3: Tasbih Jariyah box
     const tasbihBoxY = quranBoxY + 243;
-    ctx.fillStyle = 'rgba(212,180,110,0.14)';
-    ctx.strokeStyle = 'rgba(226,194,122,0.6)';
+    ctx.fillStyle = theme.panelAltBg;
+    ctx.strokeStyle = theme.panelAltBorder;
     ctx.fillRect(92, tasbihBoxY, 896, 175);
     ctx.strokeRect(92, tasbihBoxY, 896, 175);
 
-    ctx.fillStyle = '#E2C27A';
+    ctx.fillStyle = theme.accentText;
     ctx.font = '700 24px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText('٣ · المسبحة والأذكار الجارية', 540, tasbihBoxY + 44);
 
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = theme.textColor;
     ctx.font = '700 32px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText(
       combinedTasbih > 0
@@ -552,7 +554,7 @@ export function DeceasedSadaqahView() {
       540,
       tasbihBoxY + 102
     );
-    ctx.fillStyle = 'rgba(255,255,255,0.82)';
+    ctx.fillStyle = theme.textMuted;
     ctx.font = '400 21px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText('افتح رابط الصدقة الجارية للمشاركة في التسبيح والدعاء وقراءة السور', 540, tasbihBoxY + 144);
 
@@ -566,9 +568,11 @@ export function DeceasedSadaqahView() {
         ctx.arc(590, 1385, 32, 0, Math.PI * 2);
         ctx.closePath();
         ctx.clip();
+        ctx.fillStyle = theme.logoBg;
+        ctx.fillRect(558, 1353, 64, 64);
         ctx.drawImage(logo, 558, 1353, 64, 64);
         ctx.restore();
-        ctx.strokeStyle = '#E2C27A';
+        ctx.strokeStyle = theme.logoRing;
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(590, 1385, 33, 0, Math.PI * 2);
@@ -580,10 +584,10 @@ export function DeceasedSadaqahView() {
     });
 
     ctx.textAlign = 'right';
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = theme.titleColor;
     ctx.font = '700 28px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText('يقين / Yaqeen', 542, 1380);
-    ctx.fillStyle = 'rgba(255,255,255,0.72)';
+    ctx.fillStyle = theme.textMuted;
     ctx.font = '400 20px "IBM Plex Sans Arabic", sans-serif';
     ctx.fillText('لا تنسوهم من صالح دعائكم', 542, 1410);
 

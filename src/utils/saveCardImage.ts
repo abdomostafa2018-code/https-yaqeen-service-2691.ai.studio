@@ -1,4 +1,6 @@
-const yaqeenLogoUrl = '/pwa-192x192.png?v=2';
+import { getSaveCardTheme, YAQEEN_LOGO_URL } from './brandTheme';
+
+const yaqeenLogoUrl = YAQEEN_LOGO_URL;
 
 export interface SaveCardImageOptions {
   text: string;
@@ -100,32 +102,34 @@ export async function saveCardAsImage({
     const ctx = canvas.getContext('2d');
     if (!ctx) return false;
 
-    // Background rich emerald-forest gradient
+    const theme = getSaveCardTheme();
+
+    // Background gradient unified with the new official Yaqeen logo (day: cream parchment / night: deep pine green)
     const bgGrad = ctx.createLinearGradient(0, 0, width, height);
-    bgGrad.addColorStop(0, '#042a22');
-    bgGrad.addColorStop(0.45, '#063d31');
-    bgGrad.addColorStop(1, '#021b16');
+    bgGrad.addColorStop(0, theme.bgStart);
+    bgGrad.addColorStop(0.48, theme.bgMid);
+    bgGrad.addColorStop(1, theme.bgEnd);
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle radial golden light from top-center
+    // Subtle radial logo-gold light from top-center
     const glow = ctx.createRadialGradient(width / 2, 260, 40, width / 2, 260, 620);
-    glow.addColorStop(0, 'rgba(212, 175, 55, 0.22)');
-    glow.addColorStop(0.5, 'rgba(20, 120, 92, 0.14)');
+    glow.addColorStop(0, theme.glowGold);
+    glow.addColorStop(0.5, theme.glowGreen);
     glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, width, height);
 
     // Subtle bottom radial glow
     const bottomGlow = ctx.createRadialGradient(width / 2, height - 120, 20, width / 2, height - 120, 520);
-    bottomGlow.addColorStop(0, 'rgba(212, 175, 55, 0.14)');
+    bottomGlow.addColorStop(0, theme.glowGold);
     bottomGlow.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = bottomGlow;
     ctx.fillRect(0, 0, width, height);
 
     // Subtle geometric lattice dots
     ctx.save();
-    ctx.fillStyle = 'rgba(234, 198, 102, 0.045)';
+    ctx.fillStyle = theme.dotColor;
     for (let y = 70; y < height - 50; y += 64) {
       for (let x = 70; x < width - 50; x += 64) {
         ctx.beginPath();
@@ -135,25 +139,25 @@ export async function saveCardAsImage({
     }
     ctx.restore();
 
-    // Outer & inner ornate gold borders
-    ctx.strokeStyle = 'rgba(218, 180, 72, 0.55)';
+    // Outer & inner logo-harmonized borders
+    ctx.strokeStyle = theme.borderOuter;
     ctx.lineWidth = 3;
     drawRoundedRect(ctx, 42, 42, width - 84, height - 84, 34);
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(218, 180, 72, 0.24)';
+    ctx.strokeStyle = theme.borderInner;
     ctx.lineWidth = 1.5;
     drawRoundedRect(ctx, 58, 58, width - 116, height - 116, 26);
     ctx.stroke();
 
-    // Corner gold diamonds
+    // Corner diamonds
     const corners: [number, number][] = [
       [58, 58],
       [width - 58, 58],
       [58, height - 58],
       [width - 58, height - 58],
     ];
-    ctx.fillStyle = '#d4af37';
+    ctx.fillStyle = theme.cornerAccent;
     for (const [cx, cy] of corners) {
       ctx.save();
       ctx.translate(cx, cy);
@@ -177,29 +181,29 @@ export async function saveCardAsImage({
     const badgeY = 104;
 
     drawRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 31);
-    ctx.fillStyle = 'rgba(212, 175, 55, 0.14)';
+    ctx.fillStyle = theme.badgeBg;
     ctx.fill();
-    ctx.strokeStyle = 'rgba(212, 175, 55, 0.55)';
+    ctx.strokeStyle = theme.badgeBorder;
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    ctx.fillStyle = '#f3d98b';
+    ctx.fillStyle = theme.badgeText;
     ctx.fillText(badgeLabel, width / 2, badgeY + badgeH / 2 + 1);
 
     // Optional subtitle under pill
     let contentTopY = 215;
     if (subtitle && subtitle.trim()) {
       ctx.font = `600 26px ${SANS_FAMILY}`;
-      ctx.fillStyle = 'rgba(212, 232, 224, 0.85)';
+      ctx.fillStyle = theme.textMuted;
       ctx.fillText(subtitle.trim(), width / 2, 204);
       contentTopY = 250;
     }
 
-    // Decorative gold divider above text
+    // Decorative divider above text
     const divGrad = ctx.createLinearGradient(width / 2 - 210, 0, width / 2 + 210, 0);
-    divGrad.addColorStop(0, 'rgba(212, 175, 55, 0)');
-    divGrad.addColorStop(0.5, 'rgba(212, 175, 55, 0.8)');
-    divGrad.addColorStop(1, 'rgba(212, 175, 55, 0)');
+    divGrad.addColorStop(0, theme.dividerTransparent);
+    divGrad.addColorStop(0.5, theme.dividerColor);
+    divGrad.addColorStop(1, theme.dividerTransparent);
     ctx.fillStyle = divGrad;
     ctx.fillRect(width / 2 - 210, contentTopY, 420, 2.5);
 
@@ -239,8 +243,8 @@ export async function saveCardAsImage({
     ctx.clip();
 
     ctx.font = `700 ${chosenSize}px ${FONT_FAMILY}`;
-    ctx.fillStyle = '#fdfbf3';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.35)';
+    ctx.fillStyle = theme.textColor;
+    ctx.shadowColor = theme.textShadow;
     ctx.shadowBlur = 10;
     ctx.shadowOffsetY = 2;
 
@@ -266,7 +270,7 @@ export async function saveCardAsImage({
       ctx.fillRect(width / 2 - 140, 1076, 280, 2);
 
       ctx.font = `600 28px ${SANS_FAMILY}`;
-      ctx.fillStyle = '#f0d47e';
+      ctx.fillStyle = theme.accentText;
       const srcLines = wrapRtlLines(ctx, source.trim(), width - 220).slice(0, 2);
       srcLines.forEach((sLine, idx) => {
         ctx.fillText(sLine, width / 2, 1116 + idx * 38);
@@ -275,7 +279,7 @@ export async function saveCardAsImage({
 
     // Footer bar with Yaqeen logo + name
     const footerY = 1228;
-    ctx.strokeStyle = 'rgba(212, 175, 55, 0.25)';
+    ctx.strokeStyle = theme.footerLine;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(110, 1172);
@@ -294,10 +298,12 @@ export async function saveCardAsImage({
       ctx.arc(logoX, footerY, logoSize / 2, 0, Math.PI * 2);
       ctx.closePath();
       ctx.clip();
+      ctx.fillStyle = theme.logoBg;
+      ctx.fillRect(logoX - logoSize / 2, logoY, logoSize, logoSize);
       ctx.drawImage(logo, logoX - logoSize / 2, logoY, logoSize, logoSize);
       ctx.restore();
 
-      ctx.strokeStyle = '#d4af37';
+      ctx.strokeStyle = theme.logoRing;
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.arc(logoX, footerY, logoSize / 2 + 1, 0, Math.PI * 2);
@@ -306,17 +312,17 @@ export async function saveCardAsImage({
 
     ctx.textAlign = 'right';
     ctx.font = `800 32px ${SANS_FAMILY}`;
-    ctx.fillStyle = '#f3d98b';
+    ctx.fillStyle = theme.titleColor;
     ctx.fillText('يقين / Yaqeen', brandBlockCenterX + 34, footerY - 12);
 
     ctx.font = `500 22px ${SANS_FAMILY}`;
-    ctx.fillStyle = 'rgba(218, 236, 229, 0.8)';
+    ctx.fillStyle = theme.textMuted;
     ctx.fillText('رفيقك اليومي في الصلاة والعادات الصالحة', brandBlockCenterX + 34, footerY + 20);
 
     // Subtle tagline left side inside footer
     ctx.textAlign = 'left';
     ctx.font = `500 20px ${SANS_FAMILY}`;
-    ctx.fillStyle = 'rgba(212, 175, 55, 0.72)';
+    ctx.fillStyle = theme.footerTagline;
     ctx.fillText('صدقة جارية لوجه الله', 110, footerY + 4);
 
     // Trigger PNG download

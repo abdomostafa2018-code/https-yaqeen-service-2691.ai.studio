@@ -7,7 +7,7 @@ import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import * as webpush from 'web-push';
-import { calculatePrayerTimes, getCityLocalParts, isValidIanaTimezone, PRAYER_LABELS } from './src/utils/prayerTimes.ts';
+import { CITIES, calculatePrayerTimes, getCityLocalParts, isValidIanaTimezone, PRAYER_LABELS } from './src/utils/prayerTimes.ts';
 import { ISTIGHFAR_PHRASES, QURANIC_NAFAHAT, SALAWAT_PHRASES } from './src/data/adhanVoices.ts';
 import type { CalculationMethodId } from './src/types.ts';
 import {
@@ -460,16 +460,53 @@ function validatePushSubscription(raw: unknown): webpush.PushSubscription | null
   };
 }
 
+function inferIanaTimezoneForPrefs(prefs: PushPrefs): string | undefined {
+  if (prefs.timezone && isValidIanaTimezone(prefs.timezone)) return prefs.timezone;
+  // Recover IANA timezone for legacy subscriptions created before `timezone` was persisted
+  const match = CITIES.find(
+    (c) => Math.abs(c.lat - prefs.lat) <= 0.35 && Math.abs(c.lng - prefs.lng) <= 0.35
+  );
+  if (match?.timezone && isValidIanaTimezone(match.timezone)) return match.timezone;
+  return undefined;
+}
+
 async function sendWebPushPayload(
   subKey: string,
   sub: webpush.PushSubscription,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  deliveryOptions?: { urgency?: 'very-low' | 'low' | 'normal' | 'high'; ttlSeconds?: number }
 ): Promise<boolean> {
   if (!vapidReady) return false;
+  const isHighPriority =
+    deliveryOptions?.urgency === 'high' ||
+    Boolean(payload.playAdhan) ||
+    payload.kind === 'adhan' ||
+    payload.kind === 'prayer-reminder' ||
+    payload.priority === 'high';
+  const urgency: 'very-low' | 'low' | 'normal' | 'high' =
+    deliveryOptions?.urgency ?? (isHighPriority ? 'high' : 'normal');
+  const ttlSeconds =
+    typeof deliveryOptions?.ttlSeconds === 'number' && deliveryOptions.ttlSeconds > 0
+      ? Math.floor(deliveryOptions.ttlSeconds)
+      : payload.kind === 'prayer-reminder'
+      ? 600
+      : payload.playAdhan || payload.kind === 'adhan'
+      ? 900
+      : 3600;
+  const enrichedPayload: Record<string, unknown> = {
+    nid:
+      typeof payload.nid === 'string' && payload.nid.trim()
+        ? payload.nid.trim()
+        : crypto.randomUUID(),
+    ...payload,
+  };
   try {
-    await webpush.sendNotification(sub, JSON.stringify(payload), {
-      TTL: 3600,
-      urgency: payload.playAdhan ? 'high' : 'normal',
+    await webpush.sendNotification(sub, JSON.stringify(enrichedPayload), {
+      TTL: ttlSeconds,
+      urgency,
+      headers: {
+        Urgency: urgency,
+      },
     });
     return true;
   } catch (err: unknown) {
@@ -598,7 +635,8 @@ async function checkServerPushReminders(): Promise<{
   let checkedSubscribers = 0;
   let notificationsQueued = 0;
   const dirtySubKeys = new Set<string>();
-  const sendTasks: Array<Promise<boolean>> = [];
+  const urgentPrayerTasks: Array<Promise<boolean>> = [];
+  const otherSendTasks: Array<Promise<boolean>> = [];
   const useFirestore = isFirestoreStoreEnabled();
 
   try {
@@ -613,8 +651,9 @@ async function checkServerPushReminders(): Promise<{
       if (!prefs.masterEnabled) continue;
       checkedSubscribers += 1;
 
-      // Compute city-local date/time and exact DST-aware UTC offset using IANA timezone
-      const local = getCityLocalParts(nowUtcDate, prefs.timezone, prefs.timezoneOffset);
+      // Compute city-local date/time and exact DST-aware UTC offset using IANA timezone (with legacy city fallback)
+      const resolvedTz = inferIanaTimezoneForPrefs(prefs);
+      const local = getCityLocalParts(nowUtcDate, resolvedTz, prefs.timezoneOffset);
       const { year: y, month: m, day: d, hour: hr, minute: mn, dayOfWeek, dateKey, hhmm, offsetHours } = local;
       const minsNow = hr * 60 + mn;
 
@@ -706,23 +745,38 @@ async function checkServerPushReminders(): Promise<{
             const isExact = prefs.prayerLeadMinutes === 0;
             const chosenVoice =
               pk === 'fajr' && prefs.adhanUseSpecialFajr ? 'fajr-alafasy' : prefs.adhanVoiceId;
-            sendTasks.push(
-              sendWebPushPayload(subKey, subscription, {
-                title: `صلاة ${PRAYER_LABELS[pk]}`,
-                body: isExact
-                  ? `حان الآن موعد أذان ${PRAYER_LABELS[pk]} — اضغط لتشغيل فيديو الأذان والدعاء`
-                  : `متبقي ${prefs.prayerLeadMinutes} دقائق على أذان ${PRAYER_LABELS[pk]}`,
-                tag: `yaqeen-prayer-${pk}-${dateKey}`,
-                playAdhan: isExact,
-                requireInteraction: isExact,
-                label: `أذان ${PRAYER_LABELS[pk]}`,
-                isFajr: pk === 'fajr',
-                voiceId: chosenVoice,
-                silent: !prefs.soundEnabled,
-                kind: 'adhan',
-                image: '/pwa-512x512.png?v=2',
-                url: `/?playAdhan=${pk}&voice=${chosenVoice}&isFajr=${pk === 'fajr' ? '1' : '0'}`,
-              })
+            const nid = `${dateKey}-prayer-${pk}-${prefs.prayerLeadMinutes}-${crypto.randomUUID().slice(0, 8)}`;
+            const tag = `yaqeen-prayer-${pk}-${dateKey}`;
+            // Dispatch immediately with high urgency & tight TTL (never wait behind periodic/other subscribers)
+            urgentPrayerTasks.push(
+              sendWebPushPayload(
+                subKey,
+                subscription,
+                {
+                  nid,
+                  title: isExact ? `الصلاة الآن · ${PRAYER_LABELS[pk]}` : `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
+                  body: isExact
+                    ? `حان الآن موعد أذان ${PRAYER_LABELS[pk]} — اضغط لتشغيل فيديو الأذان والدعاء`
+                    : `متبقي ${prefs.prayerLeadMinutes} دقائق على أذان ${PRAYER_LABELS[pk]}`,
+                  tag,
+                  type: isExact ? 'speech' : 'reminder',
+                  silentSpeech: isExact,
+                  playAdhan: isExact,
+                  requireInteraction: isExact,
+                  label: `أذان ${PRAYER_LABELS[pk]}`,
+                  prayer: pk,
+                  isFajr: pk === 'fajr',
+                  voiceId: chosenVoice,
+                  silent: isExact ? true : !prefs.soundEnabled,
+                  priority: 'high',
+                  kind: isExact ? 'adhan' : 'prayer-reminder',
+                  ...(isExact ? { image: '/pwa-512x512.png?v=2' } : {}),
+                  url: isExact
+                    ? `/?playAdhan=${pk}&voice=${chosenVoice}&isFajr=${pk === 'fajr' ? '1' : '0'}&nid=${encodeURIComponent(nid)}&speak=1`
+                    : `/?nid=${encodeURIComponent(nid)}`,
+                },
+                { urgency: 'high', ttlSeconds: isExact ? 900 : 600 }
+              )
             );
           }
         }
@@ -737,16 +791,24 @@ async function checkServerPushReminders(): Promise<{
             const tenKey = `${dateKey}-prayer10-${pk}`;
             if (await tryClaimFiredKey(tenKey)) {
               notificationsQueued += 1;
-              sendTasks.push(
-                sendWebPushPayload(subKey, subscription, {
-                  title: `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
-                  body: `متبقي ١٠ دقائق على أذان ${PRAYER_LABELS[pk]} — استعد للصلاة والوضوء`,
-                  tag: `yaqeen-prayer10-${pk}-${dateKey}`,
-                  requireInteraction: false,
-                  silent: !prefs.soundEnabled,
-                  kind: 'general',
-                  url: '/',
-                })
+              const nid = `${dateKey}-prayer10-${pk}-${crypto.randomUUID().slice(0, 8)}`;
+              urgentPrayerTasks.push(
+                sendWebPushPayload(
+                  subKey,
+                  subscription,
+                  {
+                    nid,
+                    title: `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
+                    body: `متبقي ١٠ دقائق على أذان ${PRAYER_LABELS[pk]} — استعد للصلاة والوضوء`,
+                    tag: `yaqeen-prayer10-${pk}-${dateKey}`,
+                    requireInteraction: false,
+                    silent: !prefs.soundEnabled,
+                    priority: 'high',
+                    kind: 'prayer-reminder',
+                    url: `/?nid=${encodeURIComponent(nid)}`,
+                  },
+                  { urgency: 'high', ttlSeconds: 600 }
+                )
               );
             }
           }
@@ -763,7 +825,7 @@ async function checkServerPushReminders(): Promise<{
       ) {
         notificationsQueued += 1;
         const phrase = SALAWAT_PHRASES[Math.floor(Math.random() * SALAWAT_PHRASES.length)];
-        sendTasks.push(
+        otherSendTasks.push(
           sendWebPushPayload(subKey, subscription, {
             title: 'صلِّ على محمد ﷺ',
             body: phrase,
@@ -785,7 +847,7 @@ async function checkServerPushReminders(): Promise<{
       ) {
         notificationsQueued += 1;
         const phrase = ISTIGHFAR_PHRASES[Math.floor(Math.random() * ISTIGHFAR_PHRASES.length)];
-        sendTasks.push(
+        otherSendTasks.push(
           sendWebPushPayload(subKey, subscription, {
             title: 'ذكر واستغفار وتسبيح',
             body: phrase,
@@ -805,7 +867,7 @@ async function checkServerPushReminders(): Promise<{
       ) {
         notificationsQueued += 1;
         const v = QURANIC_NAFAHAT[Math.floor(Math.random() * QURANIC_NAFAHAT.length)];
-        sendTasks.push(
+        otherSendTasks.push(
           sendWebPushPayload(subKey, subscription, {
             title: `نفحات قرآنية · ${v.source}`,
             body: `﴿ ${v.text} ﴾ — ${v.reflection}`,
@@ -823,7 +885,7 @@ async function checkServerPushReminders(): Promise<{
         const dKey = `${dateKey}-${hhmm}-${keySuffix}`;
         if (!(await tryClaimFiredKey(dKey))) return;
         notificationsQueued += 1;
-        sendTasks.push(
+        otherSendTasks.push(
           sendWebPushPayload(subKey, subscription, {
             title,
             body,
@@ -849,7 +911,7 @@ async function checkServerPushReminders(): Promise<{
           const eveningDedupe = `${dateKey}-evening-adhkar`;
           if (await tryClaimFiredKey(eveningDedupe)) {
             notificationsQueued += 1;
-            sendTasks.push(
+            otherSendTasks.push(
               sendWebPushPayload(subKey, subscription, {
                 title: 'أذكار المساء',
                 body: 'حان وقت أذكار المساء لتحفظ بها ليلتك بإذن الله.',
@@ -878,8 +940,12 @@ async function checkServerPushReminders(): Promise<{
     if (!useFirestore && dirtySubKeys.size > 0) {
       savePushSubscribersNow();
     }
-    if (sendTasks.length > 0) {
-      await Promise.allSettled(sendTasks);
+    // Always await urgent prayer/pre-Adhan pushes FIRST with zero delay
+    if (urgentPrayerTasks.length > 0) {
+      await Promise.allSettled(urgentPrayerTasks);
+    }
+    if (otherSendTasks.length > 0) {
+      await Promise.allSettled(otherSendTasks);
     }
     return { checkedSubscribers, notificationsQueued, skippedOverlap: false };
   } finally {
@@ -1078,19 +1144,24 @@ app.post('/api/push/test', async (req, res) => {
     };
   } else if (kind === 'adhan') {
     const isFajr = voiceId === 'fajr-alafasy';
+    const testNid = `adhan-test-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
     payload = {
+      nid: testNid,
       title: isFajr ? 'حان الآن موعد أذان الفجر' : 'حان الآن موعد الأذان',
       body: 'اضغط لفتح فيديو الأذان والدعاء بالمؤذن الذي اخترته',
-      tag: `yaqeen-adhan-test-${Date.now()}`,
+      tag: `yaqeen-adhan-test-${testNid}`,
+      type: 'speech',
+      silentSpeech: true,
       playAdhan: true,
       requireInteraction: true,
       label: isFajr ? 'أذان الفجر المبارك' : 'تجربة فيديو الأذان والدعاء',
       isFajr,
       voiceId,
-      silent,
+      silent: true,
+      priority: 'high',
       kind: 'adhan',
       image: '/pwa-512x512.png?v=2',
-      url: `/?playAdhan=${isFajr ? 'fajr' : 'dhuhr'}&voice=${voiceId}&isFajr=${isFajr ? '1' : '0'}`,
+      url: `/?playAdhan=${isFajr ? 'fajr' : 'dhuhr'}&voice=${voiceId}&isFajr=${isFajr ? '1' : '0'}&nid=${encodeURIComponent(testNid)}&speak=1`,
     };
   } else {
     payload = {
@@ -1397,9 +1468,10 @@ export class ErrorOverlay extends HTMLElement {}
   }
 
   await loadPushSubscribers();
+  void checkServerPushReminders();
   setInterval(() => {
     void checkServerPushReminders();
-  }, 30_000);
+  }, 15_000);
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Yaqeen server listening on http://0.0.0.0:${PORT}`);

@@ -26,20 +26,20 @@ const config = {
   },
   android: {
     allowMixedContent: false,
-    backgroundColor: '#14533C',
+    backgroundColor: '#184534',
     captureInput: true,
     webContentsDebuggingEnabled: false,
   },
   plugins: {
     LocalNotifications: {
       smallIcon: 'ic_stat_yaqeen',
-      iconColor: '#14533C',
+      iconColor: '#184534',
       sound: 'default',
     },
     SplashScreen: {
       launchShowDuration: 1200,
       launchAutoHide: true,
-      backgroundColor: '#14533C',
+      backgroundColor: '#184534',
       androidScaleType: 'CENTER_CROP',
       showSpinner: false,
     },

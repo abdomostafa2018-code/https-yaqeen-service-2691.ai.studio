@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Copy or merge into:
+    android/app/src/main/res/values/colors.xml
+  Colors sampled from the official Yaqeen / يقين logo.
+-->
+<resources>
+    <color name="colorPrimary">#184534</color>
+    <color name="colorPrimaryDark">#0F2D22</color>
+    <color name="colorAccent">#D1BC94</color>
+    <color name="yaqeen_green">#184534</color>
+    <color name="yaqeen_cream">#F5F1E6</color>
+    <color name="yaqeen_gold">#D1BC94</color>
+    <color name="ic_launcher_background">#184534</color>
+</resources>

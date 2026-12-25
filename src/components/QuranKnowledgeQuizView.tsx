@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Trophy, Play, RotateCcw, CheckCircle2, XCircle, Sparkles, Award, Download } from 'lucide-react';
 import { SURAH_AUDIO_LIST, toArabicIndic } from '../data/quranData';
-const yaqeenLogoUrl = '/pwa-192x192.png?v=2';
+import { getSaveCardTheme, YAQEEN_LOGO_URL, YAQEEN_LOGO_COLORS } from '../utils/brandTheme';
+const yaqeenLogoUrl = YAQEEN_LOGO_URL;
 
 type Difficulty = 'easy' | 'medium' | 'hard';
 type QuizMode = 'mixed' | 'surah-from-clue' | 'ayah-count' | 'word-count' | 'revelation';
@@ -168,36 +169,38 @@ export function QuranKnowledgeQuizView() {
       const ctx = canvas.getContext('2d');
       if (!ctx) throw new Error('canvas');
 
-      // Rich emerald-ivory Islamic certificate background
+      const theme = getSaveCardTheme();
+      const darkTheme = getSaveCardTheme('dark');
+      // Outer official logo emerald-green frame around crisp parchment/night certificate
       const bgGrad = ctx.createLinearGradient(0, 0, width, height);
-      bgGrad.addColorStop(0, '#0C2B20');
-      bgGrad.addColorStop(0.5, '#123D2E');
-      bgGrad.addColorStop(1, '#081D15');
+      bgGrad.addColorStop(0, theme.mode === 'dark' ? darkTheme.bgStart : YAQEEN_LOGO_COLORS.green);
+      bgGrad.addColorStop(0.5, theme.mode === 'dark' ? darkTheme.bgMid : '#123A2B');
+      bgGrad.addColorStop(1, darkTheme.bgStart);
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, width, height);
 
-      // Subtle inner cream frame
-      ctx.fillStyle = '#FBF8F1';
+      // Inner themed surface frame
+      ctx.fillStyle = theme.mode === 'dark' ? '#0D271D' : YAQEEN_LOGO_COLORS.creamSoft;
       ctx.beginPath();
       ctx.roundRect(54, 54, width - 108, height - 108, 28);
       ctx.fill();
 
-      // Double gold ornamental borders
-      ctx.strokeStyle = '#C9A452';
+      // Double gold ornamental borders synced to logo
+      ctx.strokeStyle = theme.logoRing;
       ctx.lineWidth = 6;
       ctx.beginPath();
       ctx.roundRect(78, 78, width - 156, height - 156, 20);
       ctx.stroke();
 
-      ctx.strokeStyle = 'rgba(20, 83, 60, 0.35)';
+      ctx.strokeStyle = theme.borderInner;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.roundRect(96, 96, width - 192, height - 192, 16);
       ctx.stroke();
 
-      // Corner gold accents
+      // Corner accents
       const drawCorner = (x: number, y: number) => {
-        ctx.fillStyle = '#C9A452';
+        ctx.fillStyle = theme.cornerAccent;
         ctx.beginPath();
         ctx.arc(x, y, 8, 0, Math.PI * 2);
         ctx.fill();
@@ -221,9 +224,11 @@ export function QuranKnowledgeQuizView() {
           ctx.beginPath();
           ctx.roundRect(width / 2 - 48, 128, 96, 96, 20);
           ctx.clip();
+          ctx.fillStyle = theme.logoBg;
+          ctx.fillRect(width / 2 - 48, 128, 96, 96);
           ctx.drawImage(img, width / 2 - 48, 128, 96, 96);
           ctx.restore();
-          ctx.strokeStyle = '#C9A452';
+          ctx.strokeStyle = theme.logoRing;
           ctx.lineWidth = 3;
           ctx.beginPath();
           ctx.roundRect(width / 2 - 48, 128, 96, 96, 20);
@@ -237,33 +242,33 @@ export function QuranKnowledgeQuizView() {
       ctx.textAlign = 'center';
 
       // Certificate header
-      ctx.fillStyle = '#14533C';
+      ctx.fillStyle = theme.titleColor;
       ctx.font = 'bold 48px "Amiri", "IBM Plex Sans Arabic", serif';
       ctx.fillText('شهادة تقدير وتفوّق', width / 2, 295);
 
-      ctx.fillStyle = '#9A7B3E';
+      ctx.fillStyle = theme.accentText;
       ctx.font = '600 22px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText('مسابقة اختبار المعلومات في القرآن الكريم · يقين / Yaqeen', width / 2, 342);
 
       // Gold divider line
-      ctx.strokeStyle = '#D4B46E';
+      ctx.strokeStyle = theme.dividerColor;
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(width / 2 - 220, 372);
       ctx.lineTo(width / 2 + 220, 372);
       ctx.stroke();
 
-      ctx.fillStyle = '#4B514B';
+      ctx.fillStyle = theme.textMuted;
       ctx.font = '500 26px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText('تشهد منصة يقين / Yaqeen بأنّ الأخ الفاضل / الأخت الفاضلة:', width / 2, 438);
 
       const displayName = participantName.trim() || 'حافظ وقارئ القرآن الكريم';
-      ctx.fillStyle = '#0E3B2B';
+      ctx.fillStyle = theme.textColor;
       ctx.font = 'bold 56px "Amiri", "IBM Plex Sans Arabic", serif';
       ctx.fillText(displayName, width / 2, 520);
 
       // Underline beneath name
-      ctx.strokeStyle = 'rgba(201, 164, 82, 0.7)';
+      ctx.strokeStyle = theme.dividerColor;
       ctx.lineWidth = 2.5;
       ctx.beginPath();
       ctx.moveTo(width / 2 - 280, 548);
@@ -273,7 +278,7 @@ export function QuranKnowledgeQuizView() {
       const pct = Math.round((score / Math.max(1, questions.length)) * 100);
       const diffLabel = difficulty === 'easy' ? 'سهل' : difficulty === 'medium' ? 'متوسط' : 'صعب';
 
-      ctx.fillStyle = '#3E443E';
+      ctx.fillStyle = theme.textMuted;
       ctx.font = '500 26px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText(
         `قد أتمّ اختبار المعرفة القرآنية (المستوى: ${diffLabel}) بنجاح، محرزاً نتيجة:`,
@@ -282,12 +287,15 @@ export function QuranKnowledgeQuizView() {
       );
 
       // Score badge box
-      ctx.fillStyle = '#14533C';
+      ctx.fillStyle = theme.badgeBg;
       ctx.beginPath();
       ctx.roundRect(width / 2 - 190, 646, 380, 86, 18);
       ctx.fill();
+      ctx.strokeStyle = theme.badgeBorder;
+      ctx.lineWidth = 2;
+      ctx.stroke();
 
-      ctx.fillStyle = '#F6DF9F';
+      ctx.fillStyle = theme.badgeText;
       ctx.font = 'bold 42px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText(`${toArabicIndic(score)} من ${toArabicIndic(questions.length)} (${toArabicIndic(pct)}٪)`, width / 2, 704);
 
@@ -297,11 +305,11 @@ export function QuranKnowledgeQuizView() {
         day: 'numeric',
       }).format(new Date());
 
-      ctx.fillStyle = '#6A706A';
+      ctx.fillStyle = theme.textMuted;
       ctx.font = '500 21px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText(`«خَيْرُكُمْ مَنْ تَعَلَّمَ الْقُرْآنَ وَعَلَّمَهُ» · رواه البخاري`, width / 2, 795);
 
-      ctx.fillStyle = '#7E847E';
+      ctx.fillStyle = theme.accentText;
       ctx.font = '500 19px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText(`تاريخ الإصدار: ${todayStr}  ·  يقين / Yaqeen`, width / 2, 848);
 

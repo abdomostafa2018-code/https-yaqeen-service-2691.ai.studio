@@ -108,10 +108,16 @@ import {
   NEW_NAV_BADGES,
   SEEN_SETTINGS_BADGE_LS_KEY,
   SEEN_VERSION_LS_KEY,
+  WHATS_NEW_VERSION_LS_KEY,
 } from './data/changelog';
 import { loadKhatmahState } from './components/KhatmahPlannerPanel';
 import { AdhanVideoOverlay } from './components/AdhanVideoOverlay';
 import { SHEIKH_MUHAMMAD_OBADA_RECITER } from './components/ListenQuranView';
+import {
+  ensureYaqeenAndroidChannels,
+  registerAndroidNotificationTapListener,
+  scheduleAndroidPrayerNotifications,
+} from './utils/capacitorBridge';
 
 const PrayerGuideView = lazy(() => import('./components/PrayerGuideView').then((m) => ({ default: m.PrayerGuideView })));
 const MushafAudioView = lazy(() => import('./components/MushafAudioView').then((m) => ({ default: m.MushafAudioView })));
@@ -670,8 +676,36 @@ export default function App() {
       }
     };
     navigator.serviceWorker?.addEventListener('message', onSwMessage);
+    const removeAndroidTapListener = registerAndroidNotificationTapListener((payload) => {
+      const nid = typeof payload.nid === 'string' ? payload.nid.trim() : '';
+      if (nid) {
+        if (hasHandledNid(nid)) return;
+        markNidHandled(nid);
+      }
+      const liveSettings = {
+        ...DEFAULT_NOTIF_SETTINGS,
+        ...loadLS<Partial<NotificationSettings>>('yaqeen_notif_settings', {}),
+      };
+      const resolvedVoice =
+        payload.voiceId && ADHAN_VOICES.some((v) => v.id === payload.voiceId)
+          ? payload.voiceId
+          : liveSettings.adhanVoiceId;
+      triggerSpokenNotification(
+        {
+          label: payload.label || 'أذان الصلاة',
+          text: payload.text,
+          prayer: payload.prayer,
+          isFajr: Boolean(payload.isFajr) || payload.prayer === 'fajr',
+          voiceId: resolvedVoice,
+          phase: payload.phase === 'dua' ? 'dua' : 'adhan',
+          playAdhan: Boolean(payload.playAdhan),
+        },
+        false
+      );
+    });
     return () => {
       navigator.serviceWorker?.removeEventListener('message', onSwMessage);
+      removeAndroidTapListener();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -751,8 +785,23 @@ export default function App() {
       setUpdateBannerOpen(true);
     };
     window.addEventListener('yaqeen-update-available', onUpdateAvailable);
+
+    // Show "What's New" modal once per new APP_VERSION (tracked via `whatsNewVersion` in localStorage)
+    let whatsNewTimer: number | undefined;
+    try {
+      const seenWhatsNew = localStorage.getItem(WHATS_NEW_VERSION_LS_KEY);
+      if (seenWhatsNew !== APP_VERSION) {
+        whatsNewTimer = window.setTimeout(() => {
+          setWhatsNewOpen(true);
+        }, 900);
+      }
+    } catch {
+      // ignore
+    }
+
     return () => {
       window.removeEventListener('yaqeen-update-available', onUpdateAvailable);
+      if (whatsNewTimer !== undefined) window.clearTimeout(whatsNewTimer);
     };
   }, []);
 
@@ -778,6 +827,7 @@ export default function App() {
   const closeWhatsNew = () => {
     setWhatsNewOpen(false);
     try {
+      localStorage.setItem(WHATS_NEW_VERSION_LS_KEY, APP_VERSION);
       localStorage.setItem(SEEN_VERSION_LS_KEY, APP_VERSION);
     } catch {
       // ignore
@@ -1103,6 +1153,13 @@ export default function App() {
       cancelled = true;
     };
   }, [notifSettings, selectedCity, methodId, notifPermission]);
+
+  // Native Capacitor Android: ensure channels exist and schedule exact on-device prayer alarms
+  useEffect(() => {
+    void ensureYaqeenAndroidChannels().then(() =>
+      scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId)
+    );
+  }, [notifSettings, selectedCity, methodId]);
 
   useEffect(() => {
     try {
@@ -2989,6 +3046,22 @@ export default function App() {
               </button>
               <button type="button" onClick={() => handleNavigate('contact')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5">
                 تواصل معنا
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setWhatsNewOpen(true);
+                }}
+                className="col-span-2 text-right px-3 py-2 rounded-lg bg-[#D1BC94]/22 border border-[#9A7D43]/35 text-[#184534] dark:text-[#E8D8B5] font-semibold inline-flex items-center justify-between gap-2"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Sparkles className="w-4 h-4" />
+                  <span>أضفنا إيه جديد · إصدار {APP_VERSION}</span>
+                </span>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#184534] text-[#F5F1E6] dark:bg-[#D1BC94] dark:text-[#0F241B]">
+                  جديد
+                </span>
               </button>
               <button
                 type="button"

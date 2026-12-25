@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { X, BookOpen, Download, Check, Loader2 } from 'lucide-react';
 import { getDateKey } from '../utils/hijriCalendar';
+import { getSaveCardTheme, YAQEEN_LOGO_URL } from '../utils/brandTheme';
 
 interface DailyWelcomeEntry {
   verse: string;
@@ -140,19 +141,20 @@ export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyW
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Emerald layered backdrop
+      const theme = getSaveCardTheme();
+      // Unified new-logo layered backdrop (adapts automatically to day/night mode)
       const grad = ctx.createLinearGradient(0, 0, W, H);
-      grad.addColorStop(0, '#0B2A1F');
-      grad.addColorStop(0.55, '#14533C');
-      grad.addColorStop(1, '#0A2118');
+      grad.addColorStop(0, theme.bgStart);
+      grad.addColorStop(0.55, theme.bgMid);
+      grad.addColorStop(1, theme.bgEnd);
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, W, H);
 
-      // Gold double border
-      ctx.strokeStyle = 'rgba(226, 194, 122, 0.55)';
+      // Double frame borders
+      ctx.strokeStyle = theme.borderOuter;
       ctx.lineWidth = 4;
       ctx.strokeRect(42, 42, W - 84, H - 84);
-      ctx.strokeStyle = 'rgba(226, 194, 122, 0.25)';
+      ctx.strokeStyle = theme.borderInner;
       ctx.lineWidth = 2;
       ctx.strokeRect(58, 58, W - 116, H - 116);
 
@@ -162,7 +164,7 @@ export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyW
         img.crossOrigin = 'anonymous';
         img.onload = () => resolve(img);
         img.onerror = () => resolve(null);
-        img.src = '/pwa-192x192.png?v=2';
+        img.src = YAQEEN_LOGO_URL;
       });
 
       if (logoImg) {
@@ -173,9 +175,11 @@ export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyW
         ctx.beginPath();
         ctx.roundRect(x, y, size, size, 28);
         ctx.clip();
+        ctx.fillStyle = theme.logoBg;
+        ctx.fillRect(x, y, size, size);
         ctx.drawImage(logoImg, x, y, size, size);
         ctx.restore();
-        ctx.strokeStyle = 'rgba(226, 194, 122, 0.85)';
+        ctx.strokeStyle = theme.logoRing;
         ctx.lineWidth = 3;
         ctx.beginPath();
         ctx.roundRect(x, y, size, size, 28);
@@ -186,28 +190,28 @@ export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyW
       ctx.textAlign = 'center';
 
       // Brand header
-      ctx.fillStyle = '#E2C27A';
+      ctx.fillStyle = theme.titleColor;
       ctx.font = 'bold 42px "IBM Plex Sans Arabic", "Tajawal", sans-serif';
       ctx.fillText('آية ودعاء اليوم · يقين / Yaqeen', W / 2, 290);
 
       // Divider
-      ctx.fillStyle = 'rgba(226, 194, 122, 0.55)';
+      ctx.fillStyle = theme.dividerColor;
       ctx.fillRect(W / 2 - 90, 318, 180, 3);
 
       // Verse card box
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+      ctx.fillStyle = theme.panelBg;
       ctx.beginPath();
       ctx.roundRect(88, 360, W - 176, 360, 28);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(226, 194, 122, 0.35)';
+      ctx.strokeStyle = theme.panelBorder;
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      ctx.fillStyle = '#E2C27A';
+      ctx.fillStyle = theme.accentText;
       ctx.font = '600 26px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText('آية اليوم', W / 2, 420);
 
-      ctx.fillStyle = '#FBF8EE';
+      ctx.fillStyle = theme.textColor;
       ctx.font = '54px "Amiri Quran", "Amiri", serif';
       const verseLines = wrapRtlLines(ctx, `﴿ ${entry.verse} ﴾`, W - 240);
       let vy = verseLines.length <= 2 ? 520 : 490;
@@ -216,24 +220,24 @@ export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyW
         vy += 76;
       }
 
-      ctx.fillStyle = '#C9E6DA';
+      ctx.fillStyle = theme.textMuted;
       ctx.font = '500 24px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText(entry.verseSource, W / 2, 682);
 
       // Dua card box
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx.fillStyle = theme.panelAltBg;
       ctx.beginPath();
       ctx.roundRect(88, 760, W - 176, 420, 28);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(157, 228, 199, 0.28)';
+      ctx.strokeStyle = theme.panelAltBorder;
       ctx.lineWidth = 2;
       ctx.stroke();
 
-      ctx.fillStyle = '#9DE4C7';
+      ctx.fillStyle = theme.titleColor;
       ctx.font = '600 26px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText('دعاء اليوم', W / 2, 822);
 
-      ctx.fillStyle = '#FFFFFF';
+      ctx.fillStyle = theme.textColor;
       ctx.font = '38px "IBM Plex Sans Arabic", "Amiri", sans-serif';
       const duaLines = wrapRtlLines(ctx, `« ${entry.dua} »`, W - 250);
       let dy = 900;
@@ -242,12 +246,12 @@ export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyW
         dy += 62;
       }
 
-      ctx.fillStyle = '#E2C27A';
+      ctx.fillStyle = theme.accentText;
       ctx.font = '500 22px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText(entry.duaSource, W / 2, 1138);
 
       // Footer
-      ctx.fillStyle = 'rgba(251, 246, 234, 0.72)';
+      ctx.fillStyle = theme.textMuted;
       ctx.font = '500 24px "IBM Plex Sans Arabic", sans-serif';
       ctx.fillText('يقين / Yaqeen · رفيقك اليومي في الصلاة والعادات الصالحة', W / 2, 1255);
 

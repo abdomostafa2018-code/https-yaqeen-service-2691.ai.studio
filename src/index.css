@@ -1,6 +1,33 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Unified Yaqeen brand tokens sampled from the new official logo */
+:root {
+  --yaqeen-logo-cream: #F5F1E6;
+  --yaqeen-logo-cream-soft: #FBF8F1;
+  --yaqeen-logo-green: #184534;
+  --yaqeen-logo-mark: #084331;
+  --yaqeen-logo-gold: #D1BC94;
+  --yaqeen-logo-gold-strong: #9A7D43;
+  --yaqeen-card-bg: #FBF8F1;
+  --yaqeen-card-surface: #FFFFFF;
+  --yaqeen-card-border: rgba(24, 69, 52, 0.22);
+  --yaqeen-card-badge-bg: #184534;
+  --yaqeen-card-badge-text: #F5F1E6;
+  --yaqeen-card-text: #0F2B20;
+  --yaqeen-card-muted: #4A5952;
+}
+
+.dark {
+  --yaqeen-card-bg: #0B2118;
+  --yaqeen-card-surface: #123125;
+  --yaqeen-card-border: rgba(209, 188, 148, 0.36);
+  --yaqeen-card-badge-bg: #D1BC94;
+  --yaqeen-card-badge-text: #0F241B;
+  --yaqeen-card-text: #F5F1E6;
+  --yaqeen-card-muted: #C4D0C9;
+}
+
 @layer base {
   html {
     font-family: 'IBM Plex Sans Arabic', system-ui, -apple-system, sans-serif;
