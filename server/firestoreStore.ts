@@ -5,17 +5,38 @@ import type * as webpush from 'web-push';
 export const PUSH_SUBS_COLLECTION = 'Push_subscriptions';
 export const CONTACT_MESSAGES_COLLECTION = 'contact_messages';
 
+function stripOptionalQuotes(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export function isFirestoreStoreEnabled(): boolean {
-  return process.env.PUSH_SUBS_STORE?.trim().toLowerCase() === 'firestore';
+  const raw = process.env.PUSH_SUBS_STORE ? stripOptionalQuotes(process.env.PUSH_SUBS_STORE) : '';
+  return raw.toLowerCase() === 'firestore';
 }
 
 export function getFirebaseProjectId(): string {
-  return process.env.FIREBASE_PROJECT_ID?.trim() || 'yaqeen-9f271';
+  const raw = process.env.FIREBASE_PROJECT_ID
+    ? stripOptionalQuotes(process.env.FIREBASE_PROJECT_ID)
+    : '';
+  return raw || 'yaqeen-9f271';
 }
 
 export function getFirestoreDatabaseId(): string {
-  const raw = process.env.FIRESTORE_DATABASE_ID?.trim() || '';
-  return raw || '(default)';
+  const raw = process.env.FIRESTORE_DATABASE_ID
+    ? stripOptionalQuotes(process.env.FIRESTORE_DATABASE_ID)
+    : '';
+  if (!raw || raw.toLowerCase() === 'default' || raw.toLowerCase() === '(default)') {
+    return '(default)';
+  }
+  return raw;
 }
 
 let cachedDb: Firestore | null = null;
@@ -90,6 +111,8 @@ export async function loadPushSubsFromFirestore(
 ): Promise<{ ok: boolean; items: FirestorePushSubRecord[]; error?: string }> {
   const db = getFirestoreDb();
   if (!db) return { ok: false, items: [], error: 'Firestore client unavailable' };
+  const projectId = getFirebaseProjectId();
+  const databaseId = getFirestoreDatabaseId();
   try {
     const snap = await db.collection(PUSH_SUBS_COLLECTION).limit(maxCount).get();
     const items: FirestorePushSubRecord[] = [];
@@ -111,7 +134,7 @@ export async function loadPushSubsFromFirestore(
     return { ok: true, items };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.warn(`[firestore] load Push_subscriptions failed: ${msg}`);
+    console.warn(`[firestore] load Push_subscriptions failed (project=${projectId}, db=${databaseId}): ${msg}`);
     return { ok: false, items: [], error: msg };
   }
 }
@@ -180,3 +203,78 @@ export async function saveContactMessageToFirestore(
     return false;
   }
 }
+
+export type FirestoreClaimResult = 'claimed' | 'already_fired' | 'missing' | 'error';
+
+/**
+ * Atomically claims a scheduled notification dedupe key in Firestore so multiple
+ * Cloud Run instances never send the same alert twice. Also prunes stale previous-day keys.
+ */
+export async function claimPushFiredKeyInFirestore(
+  key: string,
+  dedupeKey: string,
+  currentDateKey: string,
+  maxFiredKeys: number
+): Promise<FirestoreClaimResult> {
+  const db = getFirestoreDb();
+  if (!db || !/^[a-f0-9]{64}$/.test(key)) return 'error';
+  const ref = db.collection(PUSH_SUBS_COLLECTION).doc(key);
+  const todayPrefix = `${currentDateKey}-`;
+  try {
+    return await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return 'missing';
+      const data = snap.data() as { firedKeys?: unknown } | undefined;
+      const existing = Array.isArray(data?.firedKeys)
+        ? data.firedKeys.filter((k): k is string => typeof k === 'string')
+        : [];
+      if (existing.includes(dedupeKey)) return 'already_fired';
+      const pruned = existing.filter((k) => k.startsWith(todayPrefix));
+      pruned.push(dedupeKey);
+      const nextFired = pruned.slice(-maxFiredKeys);
+      tx.update(ref, {
+        firedKeys: nextFired,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return 'claimed';
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[firestore] claim firedKey failed: ${msg}`);
+    return 'error';
+  }
+}
+
+/**
+ * Atomically claims a periodic reminder slot (salawat/istighfar/nafahat) across
+ * Cloud Run instances using a Firestore transaction.
+ */
+export async function claimPushPeriodicSlotInFirestore(
+  key: string,
+  field: 'lastSalawatMs' | 'lastIstighfarMs' | 'lastNafahaMs',
+  minIntervalMs: number,
+  nowMs: number
+): Promise<FirestoreClaimResult> {
+  const db = getFirestoreDb();
+  if (!db || !/^[a-f0-9]{64}$/.test(key)) return 'error';
+  const ref = db.collection(PUSH_SUBS_COLLECTION).doc(key);
+  try {
+    return await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return 'missing';
+      const data = snap.data() as Record<string, unknown> | undefined;
+      const lastMs = Number(data?.[field]) || 0;
+      if (nowMs - lastMs < minIntervalMs) return 'already_fired';
+      tx.update(ref, {
+        [field]: nowMs,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return 'claimed';
+    });
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[firestore] claim ${field} failed: ${msg}`);
+    return 'error';
+  }
+}
+

@@ -11,6 +11,8 @@ import { calculatePrayerTimes, getCityLocalParts, isValidIanaTimezone, PRAYER_LA
 import { ISTIGHFAR_PHRASES, QURANIC_NAFAHAT, SALAWAT_PHRASES } from './src/data/adhanVoices.ts';
 import type { CalculationMethodId } from './src/types.ts';
 import {
+  claimPushFiredKeyInFirestore,
+  claimPushPeriodicSlotInFirestore,
   deletePushSubFromFirestore,
   isFirestoreStoreEnabled,
   loadPushSubsFromFirestore,
@@ -294,21 +296,26 @@ function savePushSubscribersNow(): boolean {
   return writeFileAtomicSync(PUSH_SUBS_FILE, JSON.stringify(serialized));
 }
 
-async function loadPushSubscribers(): Promise<void> {
-  if (!isFirestoreStoreEnabled()) {
-    loadPushSubscribersFromDisk();
-    return;
-  }
-  const result = await loadPushSubsFromFirestore(MAX_PUSH_SUBSCRIBERS);
-  if (!result.ok) {
-    console.warn('[firestore] falling back to local file cache on startup due to load error.');
-    loadPushSubscribersFromDisk();
-    return;
-  }
+const FIRESTORE_SYNC_INTERVAL_MS = 15 * 60_000;
+const FIRESTORE_SYNC_FAILURE_BACKOFF_MS = 5 * 60_000;
+let lastFirestoreSyncMs = 0;
+let lastFirestoreSyncFailureMs = 0;
+
+function applyLoadedFirestoreSubs(items: Array<{
+  key: string;
+  subscription: webpush.PushSubscription;
+  prefs: Record<string, unknown>;
+  lastSalawatMs: number;
+  lastIstighfarMs: number;
+  lastNafahaMs: number;
+  firedKeys: string[];
+}>): void {
   const now = Date.now();
-  for (const item of result.items) {
+  const nextKeys = new Set<string>();
+  for (const item of items) {
     const sub = validatePushSubscription(item.subscription);
     if (!sub || !/^[a-f0-9]{64}$/.test(item.key)) continue;
+    nextKeys.add(item.key);
     pushSubscribers.set(item.key, {
       subscription: sub,
       prefs: sanitizePrefs(item.prefs),
@@ -318,7 +325,46 @@ async function loadPushSubscribers(): Promise<void> {
       firedKeys: new Set<string>(item.firedKeys.slice(-MAX_FIRED_KEYS_PER_SUB)),
     });
   }
+  for (const existingKey of Array.from(pushSubscribers.keys())) {
+    if (!nextKeys.has(existingKey)) {
+      pushSubscribers.delete(existingKey);
+    }
+  }
+  lastFirestoreSyncMs = now;
+  lastFirestoreSyncFailureMs = 0;
+}
+
+async function loadPushSubscribers(): Promise<void> {
+  if (!isFirestoreStoreEnabled()) {
+    loadPushSubscribersFromDisk();
+    return;
+  }
+  const result = await loadPushSubsFromFirestore(MAX_PUSH_SUBSCRIBERS);
+  if (!result.ok) {
+    lastFirestoreSyncFailureMs = Date.now();
+    console.warn('[firestore] falling back to local file cache on startup due to load error.');
+    loadPushSubscribersFromDisk();
+    return;
+  }
+  applyLoadedFirestoreSubs(result.items);
   console.log(`[firestore] loaded ${pushSubscribers.size} push subscription(s) into memory cache.`);
+}
+
+async function syncPushSubscribersFromFirestoreIfStale(): Promise<void> {
+  if (!isFirestoreStoreEnabled()) return;
+  const now = Date.now();
+  if (lastFirestoreSyncMs > 0 && now - lastFirestoreSyncMs < FIRESTORE_SYNC_INTERVAL_MS) {
+    return;
+  }
+  if (lastFirestoreSyncFailureMs > 0 && now - lastFirestoreSyncFailureMs < FIRESTORE_SYNC_FAILURE_BACKOFF_MS) {
+    return;
+  }
+  const result = await loadPushSubsFromFirestore(MAX_PUSH_SUBSCRIBERS);
+  if (!result.ok) {
+    lastFirestoreSyncFailureMs = now;
+    return;
+  }
+  applyLoadedFirestoreSubs(result.items);
 }
 
 async function persistPushSub(key: string, entry: StoredPushSub): Promise<boolean> {
@@ -432,7 +478,7 @@ async function sendWebPushPayload(
     console.warn(`[push] send failed (status=${status ?? 'unknown'}): ${msg}`);
     if (status === 404 || status === 410) {
       pushSubscribers.delete(subKey);
-      void removePushSub(subKey);
+      await removePushSub(subKey);
     }
     return false;
   }
@@ -494,7 +540,7 @@ app.post('/api/push/subscribe', async (req, res) => {
     if (oldestKey) {
       pushSubscribers.delete(oldestKey);
       if (isFirestoreStoreEnabled()) {
-        void deletePushSubFromFirestore(oldestKey);
+        await deletePushSubFromFirestore(oldestKey);
       }
     }
   }
@@ -511,7 +557,7 @@ app.post('/api/push/subscribe', async (req, res) => {
   if (existingPrev && previousKey) {
     pushSubscribers.delete(previousKey);
     if (isFirestoreStoreEnabled()) {
-      void deletePushSubFromFirestore(previousKey);
+      await deletePushSubFromFirestore(previousKey);
     }
   }
   const persisted = await persistPushSub(key, nextEntry);
@@ -540,11 +586,11 @@ function timingSafeSecretMatch(provided: string, expected: string): boolean {
 
 // Background Web Push scheduler (callable via external cron POST /api/push/tick AND 30s local fallback)
 let isTickRunning = false;
-function checkServerPushReminders(): {
+async function checkServerPushReminders(): Promise<{
   checkedSubscribers: number;
   notificationsQueued: number;
   skippedOverlap: boolean;
-} {
+}> {
   if (isTickRunning) {
     return { checkedSubscribers: 0, notificationsQueued: 0, skippedOverlap: true };
   }
@@ -552,10 +598,17 @@ function checkServerPushReminders(): {
   let checkedSubscribers = 0;
   let notificationsQueued = 0;
   const dirtySubKeys = new Set<string>();
+  const sendTasks: Array<Promise<boolean>> = [];
+  const useFirestore = isFirestoreStoreEnabled();
+
   try {
+    if (useFirestore) {
+      await syncPushSubscribersFromFirestoreIfStale();
+    }
+
     const nowUtcDate = new Date();
     const nowUtcMs = nowUtcDate.getTime();
-    for (const [subKey, entry] of pushSubscribers.entries()) {
+    for (const [subKey, entry] of Array.from(pushSubscribers.entries())) {
       const { prefs, subscription } = entry;
       if (!prefs.masterEnabled) continue;
       checkedSubscribers += 1;
@@ -566,7 +619,7 @@ function checkServerPushReminders(): {
       const minsNow = hr * 60 + mn;
 
       // Remove only previous-date dedupe keys (never wipe today's keys inside catch-up window)
-      if (pruneFiredKeys(entry.firedKeys, dateKey)) {
+      if (pruneFiredKeys(entry.firedKeys, dateKey) && !useFirestore) {
         dirtySubKeys.add(subKey);
       }
 
@@ -579,9 +632,67 @@ function checkServerPushReminders(): {
         offsetHours
       );
 
+      let subDeletedInFirestore = false;
+      const tryClaimFiredKey = async (dedupeKey: string): Promise<boolean> => {
+        if (entry.firedKeys.has(dedupeKey)) return false;
+        if (useFirestore) {
+          const claim = await claimPushFiredKeyInFirestore(
+            subKey,
+            dedupeKey,
+            dateKey,
+            MAX_FIRED_KEYS_PER_SUB
+          );
+          if (claim === 'missing') {
+            pushSubscribers.delete(subKey);
+            subDeletedInFirestore = true;
+            return false;
+          }
+          if (claim === 'already_fired') {
+            entry.firedKeys.add(dedupeKey);
+            return false;
+          }
+          if (claim !== 'claimed') {
+            return false;
+          }
+          entry.firedKeys.add(dedupeKey);
+          return true;
+        }
+        entry.firedKeys.add(dedupeKey);
+        dirtySubKeys.add(subKey);
+        return true;
+      };
+
+      const tryClaimPeriodic = async (
+        field: 'lastSalawatMs' | 'lastIstighfarMs' | 'lastNafahaMs',
+        intervalMs: number
+      ): Promise<boolean> => {
+        if (nowUtcMs - entry[field] < intervalMs) return false;
+        if (useFirestore) {
+          const claim = await claimPushPeriodicSlotInFirestore(subKey, field, intervalMs, nowUtcMs);
+          if (claim === 'missing') {
+            pushSubscribers.delete(subKey);
+            subDeletedInFirestore = true;
+            return false;
+          }
+          if (claim === 'already_fired') {
+            entry[field] = nowUtcMs;
+            return false;
+          }
+          if (claim !== 'claimed') {
+            return false;
+          }
+          entry[field] = nowUtcMs;
+          return true;
+        }
+        entry[field] = nowUtcMs;
+        dirtySubKeys.add(subKey);
+        return true;
+      };
+
       const prayerKeys = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'] as const;
       const minutesSince = (nowMin: number, target: number) => (nowMin - target + 1440) % 1440;
       for (const pk of prayerKeys) {
+        if (subDeletedInFirestore) break;
         if (!prefs.prayersEnabled[pk]) continue;
         const pDate = times[pk];
         let targetMin = pDate.getHours() * 60 + pDate.getMinutes() - prefs.prayerLeadMinutes;
@@ -590,31 +701,32 @@ function checkServerPushReminders(): {
         // 5-minute catch-up window so brief restarts/delays never skip Adhan
         if (diffTarget >= 0 && diffTarget <= 4) {
           const dedupeKey = `${dateKey}-prayer-${pk}-${prefs.prayerLeadMinutes}`;
-          if (!entry.firedKeys.has(dedupeKey)) {
-            entry.firedKeys.add(dedupeKey);
-            dirtySubKeys.add(subKey);
+          if (await tryClaimFiredKey(dedupeKey)) {
             notificationsQueued += 1;
             const isExact = prefs.prayerLeadMinutes === 0;
             const chosenVoice =
               pk === 'fajr' && prefs.adhanUseSpecialFajr ? 'fajr-alafasy' : prefs.adhanVoiceId;
-            void sendWebPushPayload(subKey, subscription, {
-              title: `صلاة ${PRAYER_LABELS[pk]}`,
-              body: isExact
-                ? `حان الآن موعد أذان ${PRAYER_LABELS[pk]} — اضغط لتشغيل فيديو الأذان والدعاء`
-                : `متبقي ${prefs.prayerLeadMinutes} دقائق على أذان ${PRAYER_LABELS[pk]}`,
-              tag: `yaqeen-prayer-${pk}-${dateKey}`,
-              playAdhan: isExact,
-              requireInteraction: isExact,
-              label: `أذان ${PRAYER_LABELS[pk]}`,
-              isFajr: pk === 'fajr',
-              voiceId: chosenVoice,
-              silent: !prefs.soundEnabled,
-              kind: 'adhan',
-              image: '/pwa-512x512.png?v=2',
-              url: `/?playAdhan=${pk}&voice=${chosenVoice}&isFajr=${pk === 'fajr' ? '1' : '0'}`,
-            });
+            sendTasks.push(
+              sendWebPushPayload(subKey, subscription, {
+                title: `صلاة ${PRAYER_LABELS[pk]}`,
+                body: isExact
+                  ? `حان الآن موعد أذان ${PRAYER_LABELS[pk]} — اضغط لتشغيل فيديو الأذان والدعاء`
+                  : `متبقي ${prefs.prayerLeadMinutes} دقائق على أذان ${PRAYER_LABELS[pk]}`,
+                tag: `yaqeen-prayer-${pk}-${dateKey}`,
+                playAdhan: isExact,
+                requireInteraction: isExact,
+                label: `أذان ${PRAYER_LABELS[pk]}`,
+                isFajr: pk === 'fajr',
+                voiceId: chosenVoice,
+                silent: !prefs.soundEnabled,
+                kind: 'adhan',
+                image: '/pwa-512x512.png?v=2',
+                url: `/?playAdhan=${pk}&voice=${chosenVoice}&isFajr=${pk === 'fajr' ? '1' : '0'}`,
+              })
+            );
           }
         }
+        if (subDeletedInFirestore) break;
 
         // Dedicated 10-minute pre-Adhan reminder alert (اقتربت الصلاة — متبقي ١٠ دقائق)
         if (prefs.tenMinReminderEnabled && prefs.prayerLeadMinutes !== 10) {
@@ -623,106 +735,110 @@ function checkServerPushReminders(): {
           const diffTen = minutesSince(minsNow, tenMinTarget);
           if (diffTen >= 0 && diffTen <= 2) {
             const tenKey = `${dateKey}-prayer10-${pk}`;
-            if (!entry.firedKeys.has(tenKey)) {
-              entry.firedKeys.add(tenKey);
-              dirtySubKeys.add(subKey);
+            if (await tryClaimFiredKey(tenKey)) {
               notificationsQueued += 1;
-              void sendWebPushPayload(subKey, subscription, {
-                title: `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
-                body: `متبقي ١٠ دقائق على أذان ${PRAYER_LABELS[pk]} — استعد للصلاة والوضوء`,
-                tag: `yaqeen-prayer10-${pk}-${dateKey}`,
-                requireInteraction: false,
-                silent: !prefs.soundEnabled,
-                kind: 'general',
-                url: '/',
-              });
+              sendTasks.push(
+                sendWebPushPayload(subKey, subscription, {
+                  title: `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
+                  body: `متبقي ١٠ دقائق على أذان ${PRAYER_LABELS[pk]} — استعد للصلاة والوضوء`,
+                  tag: `yaqeen-prayer10-${pk}-${dateKey}`,
+                  requireInteraction: false,
+                  silent: !prefs.soundEnabled,
+                  kind: 'general',
+                  url: '/',
+                })
+              );
             }
           }
         }
       }
+      if (subDeletedInFirestore) continue;
 
       // Periodic Salawat
       if (
         prefs.salawatEnabled &&
         hr >= prefs.salawatStartHour &&
         hr <= prefs.salawatEndHour &&
-        nowUtcMs - entry.lastSalawatMs >= prefs.salawatIntervalMinutes * 60_000
+        (await tryClaimPeriodic('lastSalawatMs', prefs.salawatIntervalMinutes * 60_000))
       ) {
-        entry.lastSalawatMs = nowUtcMs;
-        dirtySubKeys.add(subKey);
         notificationsQueued += 1;
         const phrase = SALAWAT_PHRASES[Math.floor(Math.random() * SALAWAT_PHRASES.length)];
-        void sendWebPushPayload(subKey, subscription, {
-          title: 'صلِّ على محمد ﷺ',
-          body: phrase,
-          tag: `yaqeen-salawat-${nowUtcMs}`,
-          silent: !prefs.soundEnabled,
-          kind: 'salawat',
-          url: '/',
-        });
+        sendTasks.push(
+          sendWebPushPayload(subKey, subscription, {
+            title: 'صلِّ على محمد ﷺ',
+            body: phrase,
+            tag: `yaqeen-salawat-${nowUtcMs}`,
+            silent: !prefs.soundEnabled,
+            kind: 'salawat',
+            url: '/',
+          })
+        );
       }
+      if (subDeletedInFirestore) continue;
 
       // Periodic Istighfar & Tasbih
       if (
         prefs.istighfarEnabled &&
         hr >= 7 &&
         hr <= 23 &&
-        nowUtcMs - entry.lastIstighfarMs >= prefs.istighfarIntervalMinutes * 60_000
+        (await tryClaimPeriodic('lastIstighfarMs', prefs.istighfarIntervalMinutes * 60_000))
       ) {
-        entry.lastIstighfarMs = nowUtcMs;
-        dirtySubKeys.add(subKey);
         notificationsQueued += 1;
         const phrase = ISTIGHFAR_PHRASES[Math.floor(Math.random() * ISTIGHFAR_PHRASES.length)];
-        void sendWebPushPayload(subKey, subscription, {
-          title: 'ذكر واستغفار وتسبيح',
-          body: phrase,
-          tag: `yaqeen-istighfar-${nowUtcMs}`,
-          silent: !prefs.soundEnabled,
-          kind: 'istighfar',
-          url: '/',
-        });
+        sendTasks.push(
+          sendWebPushPayload(subKey, subscription, {
+            title: 'ذكر واستغفار وتسبيح',
+            body: phrase,
+            tag: `yaqeen-istighfar-${nowUtcMs}`,
+            silent: !prefs.soundEnabled,
+            kind: 'istighfar',
+            url: '/',
+          })
+        );
       }
+      if (subDeletedInFirestore) continue;
 
       // Periodic Quranic Nafahat
       if (
         prefs.nafahatEnabled &&
-        nowUtcMs - entry.lastNafahaMs >= prefs.nafahatIntervalHours * 3600_000
+        (await tryClaimPeriodic('lastNafahaMs', prefs.nafahatIntervalHours * 3600_000))
       ) {
-        entry.lastNafahaMs = nowUtcMs;
-        dirtySubKeys.add(subKey);
         notificationsQueued += 1;
         const v = QURANIC_NAFAHAT[Math.floor(Math.random() * QURANIC_NAFAHAT.length)];
-        void sendWebPushPayload(subKey, subscription, {
-          title: `نفحات قرآنية · ${v.source}`,
-          body: `﴿ ${v.text} ﴾ — ${v.reflection}`,
-          tag: `yaqeen-nafaha-${nowUtcMs}`,
-          silent: !prefs.soundEnabled,
-          kind: 'nafaha',
-          url: '/',
-        });
+        sendTasks.push(
+          sendWebPushPayload(subKey, subscription, {
+            title: `نفحات قرآنية · ${v.source}`,
+            body: `﴿ ${v.text} ﴾ — ${v.reflection}`,
+            tag: `yaqeen-nafaha-${nowUtcMs}`,
+            silent: !prefs.soundEnabled,
+            kind: 'nafaha',
+            url: '/',
+          })
+        );
       }
+      if (subDeletedInFirestore) continue;
 
       // Daily Scheduled Islamic Reminders
-      const sendOnce = (keySuffix: string, title: string, body: string, kind: string, tag: string) => {
+      const sendOnce = async (keySuffix: string, title: string, body: string, kind: string, tag: string) => {
         const dKey = `${dateKey}-${hhmm}-${keySuffix}`;
-        if (entry.firedKeys.has(dKey)) return;
-        entry.firedKeys.add(dKey);
-        dirtySubKeys.add(subKey);
+        if (!(await tryClaimFiredKey(dKey))) return;
         notificationsQueued += 1;
-        void sendWebPushPayload(subKey, subscription, {
-          title,
-          body,
-          tag: `${tag}-${dateKey}`,
-          silent: !prefs.soundEnabled,
-          kind,
-          url: '/',
-        });
+        sendTasks.push(
+          sendWebPushPayload(subKey, subscription, {
+            title,
+            body,
+            tag: `${tag}-${dateKey}`,
+            silent: !prefs.soundEnabled,
+            kind,
+            url: '/',
+          })
+        );
       };
 
       if (prefs.morningAdhkarEnabled && hhmm === prefs.morningAdhkarTime) {
-        sendOnce('morning-adhkar', 'أذكار الصباح', 'ابدأ يومك بحصن الله وبركته — افتح أذكار الصباح.', 'general', 'yaqeen-morning');
+        await sendOnce('morning-adhkar', 'أذكار الصباح', 'ابدأ يومك بحصن الله وبركته — افتح أذكار الصباح.', 'general', 'yaqeen-morning');
       }
-      if (prefs.eveningAdhkarEnabled) {
+      if (!subDeletedInFirestore && prefs.eveningAdhkarEnabled) {
         const [eh, em] = (prefs.eveningAdhkarTime || '17:30').split(':').map(Number);
         const configuredMin =
           Number.isFinite(eh) && Number.isFinite(em) ? eh * 60 + em : 17 * 60 + 30;
@@ -731,43 +847,39 @@ function checkServerPushReminders(): {
         // Never send evening adhkar before Maghrib; if configured earlier, send at Maghrib
         if (minsNow >= effectiveEveningMin && minsNow <= effectiveEveningMin + 2) {
           const eveningDedupe = `${dateKey}-evening-adhkar`;
-          if (!entry.firedKeys.has(eveningDedupe)) {
-            entry.firedKeys.add(eveningDedupe);
-            dirtySubKeys.add(subKey);
+          if (await tryClaimFiredKey(eveningDedupe)) {
             notificationsQueued += 1;
-            void sendWebPushPayload(subKey, subscription, {
-              title: 'أذكار المساء',
-              body: 'حان وقت أذكار المساء لتحفظ بها ليلتك بإذن الله.',
-              tag: `yaqeen-evening-${dateKey}`,
-              silent: !prefs.soundEnabled,
-              kind: 'general',
-              url: '/',
-            });
+            sendTasks.push(
+              sendWebPushPayload(subKey, subscription, {
+                title: 'أذكار المساء',
+                body: 'حان وقت أذكار المساء لتحفظ بها ليلتك بإذن الله.',
+                tag: `yaqeen-evening-${dateKey}`,
+                silent: !prefs.soundEnabled,
+                kind: 'general',
+                url: '/',
+              })
+            );
           }
         }
       }
-      if (prefs.wirdEnabled && hhmm === prefs.wirdTime) {
-        sendOnce('wird', 'الورد اليومي من القرآن', 'لا تجعل يومك يمضي بلا تلاوة ولو آيات يسيرة.', 'nafaha', 'yaqeen-wird');
+      if (!subDeletedInFirestore && prefs.wirdEnabled && hhmm === prefs.wirdTime) {
+        await sendOnce('wird', 'الورد اليومي من القرآن', 'لا تجعل يومك يمضي بلا تلاوة ولو آيات يسيرة.', 'nafaha', 'yaqeen-wird');
       }
-      if (prefs.qiyamEnabled && hhmm === prefs.qiyamTime) {
-        sendOnce('qiyam', 'قيام الليل والوتر', 'الثلث الأخير من الليل وقت استجابة الدعاء والاستغفار.', 'general', 'yaqeen-qiyam');
+      if (!subDeletedInFirestore && prefs.qiyamEnabled && hhmm === prefs.qiyamTime) {
+        await sendOnce('qiyam', 'قيام الليل والوتر', 'الثلث الأخير من الليل وقت استجابة الدعاء والاستغفار.', 'general', 'yaqeen-qiyam');
       }
-      if (prefs.sadaqahEnabled && hhmm === prefs.sadaqahTime) {
-        sendOnce('sadaqah', 'الصدقة والأثر الطيب', 'ما نقصت صدقة من مال — تصدق اليوم ولو بشق تمرة.', 'general', 'yaqeen-sadaqah');
+      if (!subDeletedInFirestore && prefs.sadaqahEnabled && hhmm === prefs.sadaqahTime) {
+        await sendOnce('sadaqah', 'الصدقة والأثر الطيب', 'ما نقصت صدقة من مال — تصدق اليوم ولو بشق تمرة.', 'general', 'yaqeen-sadaqah');
       }
-      if (prefs.fridayEnabled && dayOfWeek === 5 && hhmm === '10:00') {
-        sendOnce('friday', 'جمعة مباركة', 'لا تنسَ سورة الكهف والإكثار من الصلاة على النبي ﷺ.', 'salawat', 'yaqeen-friday');
+      if (!subDeletedInFirestore && prefs.fridayEnabled && dayOfWeek === 5 && hhmm === '10:00') {
+        await sendOnce('friday', 'جمعة مباركة', 'لا تنسَ سورة الكهف والإكثار من الصلاة على النبي ﷺ.', 'salawat', 'yaqeen-friday');
       }
     }
-    if (dirtySubKeys.size > 0) {
-      if (isFirestoreStoreEnabled()) {
-        for (const k of dirtySubKeys) {
-          const entry = pushSubscribers.get(k);
-          if (entry) void persistPushSub(k, entry);
-        }
-      } else {
-        savePushSubscribersNow();
-      }
+    if (!useFirestore && dirtySubKeys.size > 0) {
+      savePushSubscribersNow();
+    }
+    if (sendTasks.length > 0) {
+      await Promise.allSettled(sendTasks);
     }
     return { checkedSubscribers, notificationsQueued, skippedOverlap: false };
   } finally {
@@ -776,7 +888,7 @@ function checkServerPushReminders(): {
 }
 
 // Fail-closed endpoint for an optional external scheduler (Cloud Scheduler / cron calling every minute)
-app.post('/api/push/tick', (req, res) => {
+app.post('/api/push/tick', async (req, res) => {
   const expectedSecret = process.env.PUSH_TICK_SECRET?.trim() || '';
   if (!expectedSecret) {
     res.status(503).json({
@@ -795,7 +907,7 @@ app.post('/api/push/tick', (req, res) => {
     res.status(401).json({ error: 'غير مصرح بتشغيل جدولة الإشعارات.' });
     return;
   }
-  const result = checkServerPushReminders();
+  const result = await checkServerPushReminders();
   res.json({ ok: true, vapidReady, ...result });
 });
 
@@ -1285,7 +1397,9 @@ export class ErrorOverlay extends HTMLElement {}
   }
 
   await loadPushSubscribers();
-  setInterval(checkServerPushReminders, 30_000);
+  setInterval(() => {
+    void checkServerPushReminders();
+  }, 30_000);
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Yaqeen server listening on http://0.0.0.0:${PORT}`);
