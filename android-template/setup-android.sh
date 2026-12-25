@@ -41,6 +41,41 @@ npm install --no-audit --no-fund --legacy-peer-deps -D \
   @capacitor/cli@^7 \
   @capacitor/assets
 
+# 3.5) Generate capacitor.config.json from capacitor.config.ts to bypass @capacitor/cli requireTS/loadExtConfigTS crash (TS 7 + ESM)
+CAP_TS_BACKUP=""
+CAP_JSON_CREATED=0
+cleanup_cap_config() {
+  if [ "${KEEP_CAP_JSON:-0}" != "1" ]; then
+    if [ -n "$CAP_TS_BACKUP" ] && [ -f "$CAP_TS_BACKUP" ]; then
+      mv "$CAP_TS_BACKUP" capacitor.config.ts
+    fi
+    if [ "$CAP_JSON_CREATED" = "1" ] && [ -f "capacitor.config.json" ]; then
+      rm -f capacitor.config.json
+    fi
+  fi
+}
+trap cleanup_cap_config EXIT
+
+if [ -f "capacitor.config.ts" ]; then
+  echo "[2.5/6] Generating capacitor.config.json from capacitor.config.ts (bypassing requireTS)..."
+  node --input-type=module <<'EOF'
+import fs from 'node:fs';
+const src = fs.readFileSync('capacitor.config.ts', 'utf8');
+const withoutComments = src
+  .replace(/\/\*[\s\S]*?\*\//g, '')
+  .replace(/(^|\s)\/\/.*$/gm, '');
+const js = withoutComments
+  .replace(/import\s+type\s+[^;]+;/g, '')
+  .replace(/:\s*CapacitorConfig\b/g, '')
+  .replace(/export\s+default\s+config\s*;?/, 'return config;');
+const cfg = new Function(js)();
+fs.writeFileSync('capacitor.config.json', JSON.stringify(cfg, null, 2) + '\n', 'utf8');
+EOF
+  CAP_JSON_CREATED=1
+  CAP_TS_BACKUP=".capacitor.config.ts.bak"
+  mv capacitor.config.ts "$CAP_TS_BACKUP"
+fi
+
 # 4) Create native android/ project non-interactively if missing
 if [ ! -d "android" ]; then
   echo "[3/6] Creating android/ project via Capacitor..."

@@ -121,6 +121,7 @@ jobs:
         env:
           CI: 'true'
           SKIP_BUILD: '1'
+          KEEP_CAP_JSON: '1'
         run: |
           set -euo pipefail
           chmod +x android-template/setup-android.sh
