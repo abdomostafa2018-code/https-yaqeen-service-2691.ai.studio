@@ -202,17 +202,16 @@ export function TimeOfDayHorizonBanner({
   const nowMs = now.getTime();
   const fajrMs = todayTimes.fajr.getTime();
   const sunriseMs = todayTimes.sunrise.getTime();
-  const asrMs = todayTimes.asr.getTime();
   const maghribMs = todayTimes.maghrib.getTime();
   const ishaMs = todayTimes.isha.getTime();
   const lastThirdMs = todayTimes.lastThird.getTime();
 
   const autoMood: Exclude<DayMood, 'auto'> = useMemo(() => {
     if (nowMs >= fajrMs && nowMs < sunriseMs + 35 * 60 * 1000) return 'dawn';
-    if (nowMs >= sunriseMs + 35 * 60 * 1000 && nowMs < asrMs) return 'day';
-    if (nowMs >= asrMs && nowMs < ishaMs) return 'evening';
+    if (nowMs >= sunriseMs + 35 * 60 * 1000 && nowMs < maghribMs) return 'day';
+    if (nowMs >= maghribMs && nowMs < ishaMs) return 'evening';
     return 'night';
-  }, [nowMs, fajrMs, sunriseMs, asrMs, ishaMs]);
+  }, [nowMs, fajrMs, sunriseMs, maghribMs, ishaMs]);
 
   const activeMoodId = moodOverride === 'auto' ? autoMood : moodOverride;
   const theme = MOOD_THEMES[activeMoodId];

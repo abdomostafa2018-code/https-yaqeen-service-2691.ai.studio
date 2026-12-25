@@ -311,7 +311,7 @@ export async function saveCardAsImage({
 
     ctx.font = `500 22px ${SANS_FAMILY}`;
     ctx.fillStyle = 'rgba(218, 236, 229, 0.8)';
-    ctx.fillText('رفيقك اليوم في الصلاه والعادات الصالحه', brandBlockCenterX + 34, footerY + 20);
+    ctx.fillText('رفيقك اليومي في الصلاة والعادات الصالحة', brandBlockCenterX + 34, footerY + 20);
 
     // Subtle tagline left side inside footer
     ctx.textAlign = 'left';

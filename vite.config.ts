@@ -66,6 +66,21 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api\//, /^\/sitemap\.xml$/, /^\/robots\.txt$/],
           runtimeCaching: [
             {
+              urlPattern: /\/(?:apple-touch-icon|pwa-[^/]+)\.png(?:\?.*)?$/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'yaqeen-pwa-icons-v3',
+                networkTimeoutSeconds: 4,
+                expiration: {
+                  maxEntries: 12,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
               urlPattern: /\.(?:png|jpg|jpeg|webp|gif)$/i,
               handler: 'StaleWhileRevalidate',
               options: {

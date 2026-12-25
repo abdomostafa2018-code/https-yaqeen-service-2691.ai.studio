@@ -54,7 +54,7 @@ export function SplashScreen({ onDone }: SplashScreenProps) {
             YAQEEN
           </p>
           <p className="text-sm sm:text-base font-medium text-[#9A7B3E] mt-1">
-            رفيقك اليوم في الصلاه والعادات الصالحه
+            رفيقك اليومي في الصلاة والعادات الصالحة
           </p>
         </div>
 

@@ -249,7 +249,7 @@ export function DailyWelcomeModal({ isOpen, onClose, now, onOpenMushaf }: DailyW
       // Footer
       ctx.fillStyle = 'rgba(251, 246, 234, 0.72)';
       ctx.font = '500 24px "IBM Plex Sans Arabic", sans-serif';
-      ctx.fillText('يقين / Yaqeen · رفيقك اليوم في الصلاه والعادات الصالحه', W / 2, 1255);
+      ctx.fillText('يقين / Yaqeen · رفيقك اليومي في الصلاة والعادات الصالحة', W / 2, 1255);
 
       const url = canvas.toDataURL('image/png');
       const a = document.createElement('a');

@@ -218,16 +218,16 @@ export function HomeView({
   } else if (isFriday && nowMs >= todayTimes.asr.getTime() && nowMs < todayTimes.maghrib.getTime()) {
     contextualGuide = {
       badge: 'ساعة الإجابة · الجمعة',
-      title: 'آخر ساعة قبل مغرب الجمعة وأذكار المساء',
+      title: 'آخر ساعة قبل مغرب الجمعة',
       desc: 'أرجى أوقات استجابة الدعاء يوم الجمعة؛ أكثر من الدعاء والصلاة على النبي ﷺ.',
       cta: 'قائمة يوم الجمعة',
       action: () => onNavigate('habits', { habitsTab: 'friday' }),
     };
-  } else if (nowMs >= todayTimes.asr.getTime() && nowMs < todayTimes.maghrib.getTime()) {
+  } else if (nowMs >= todayTimes.maghrib.getTime() && nowMs < todayTimes.isha.getTime()) {
     contextualGuide = {
-      badge: 'بين العصر والمغرب',
-      title: 'وقت أذكار المساء والاستعداد للمغرب',
-      desc: 'اغتنم هذا الوقت الهادئ بأذكار المساء وحفظ لسانك وقلبك بالذكر.',
+      badge: 'بعد صلاة المغرب',
+      title: 'وقت أذكار المساء',
+      desc: 'اغتنم وقت المساء بأذكار المساء وحفظ لسانك وقلبك بالذكر، مع صلاة سنة المغرب.',
       cta: 'أذكار المساء',
       action: () => onNavigate('hadith-adhkar', { hadithTab: 'adhkar' }),
     };

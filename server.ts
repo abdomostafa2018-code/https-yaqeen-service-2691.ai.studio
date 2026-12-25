@@ -10,6 +10,13 @@ import * as webpush from 'web-push';
 import { calculatePrayerTimes, getCityLocalParts, isValidIanaTimezone, PRAYER_LABELS } from './src/utils/prayerTimes.ts';
 import { ISTIGHFAR_PHRASES, QURANIC_NAFAHAT, SALAWAT_PHRASES } from './src/data/adhanVoices.ts';
 import type { CalculationMethodId } from './src/types.ts';
+import {
+  deletePushSubFromFirestore,
+  isFirestoreStoreEnabled,
+  loadPushSubsFromFirestore,
+  saveContactMessageToFirestore,
+  upsertPushSubToFirestore,
+} from './server/firestoreStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -287,6 +294,56 @@ function savePushSubscribersNow(): boolean {
   return writeFileAtomicSync(PUSH_SUBS_FILE, JSON.stringify(serialized));
 }
 
+async function loadPushSubscribers(): Promise<void> {
+  if (!isFirestoreStoreEnabled()) {
+    loadPushSubscribersFromDisk();
+    return;
+  }
+  const result = await loadPushSubsFromFirestore(MAX_PUSH_SUBSCRIBERS);
+  if (!result.ok) {
+    console.warn('[firestore] falling back to local file cache on startup due to load error.');
+    loadPushSubscribersFromDisk();
+    return;
+  }
+  const now = Date.now();
+  for (const item of result.items) {
+    const sub = validatePushSubscription(item.subscription);
+    if (!sub || !/^[a-f0-9]{64}$/.test(item.key)) continue;
+    pushSubscribers.set(item.key, {
+      subscription: sub,
+      prefs: sanitizePrefs(item.prefs),
+      lastSalawatMs: Number(item.lastSalawatMs) || now,
+      lastIstighfarMs: Number(item.lastIstighfarMs) || now,
+      lastNafahaMs: Number(item.lastNafahaMs) || now,
+      firedKeys: new Set<string>(item.firedKeys.slice(-MAX_FIRED_KEYS_PER_SUB)),
+    });
+  }
+  console.log(`[firestore] loaded ${pushSubscribers.size} push subscription(s) into memory cache.`);
+}
+
+async function persistPushSub(key: string, entry: StoredPushSub): Promise<boolean> {
+  if (isFirestoreStoreEnabled()) {
+    return upsertPushSubToFirestore({
+      key,
+      subscription: entry.subscription,
+      prefs: entry.prefs as unknown as Record<string, unknown>,
+      lastSalawatMs: entry.lastSalawatMs,
+      lastIstighfarMs: entry.lastIstighfarMs,
+      lastNafahaMs: entry.lastNafahaMs,
+      firedKeys: Array.from(entry.firedKeys).slice(-MAX_FIRED_KEYS_PER_SUB),
+    });
+  }
+  return savePushSubscribersNow();
+}
+
+async function removePushSub(key: string): Promise<void> {
+  if (isFirestoreStoreEnabled()) {
+    await deletePushSubFromFirestore(key);
+    return;
+  }
+  savePushSubscribersNow();
+}
+
 function sanitizePrefs(raw: unknown): PushPrefs {
   const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const clampNum = (v: unknown, min: number, max: number, fallback: number) => {
@@ -375,7 +432,7 @@ async function sendWebPushPayload(
     console.warn(`[push] send failed (status=${status ?? 'unknown'}): ${msg}`);
     if (status === 404 || status === 410) {
       pushSubscribers.delete(subKey);
-      savePushSubscribersNow();
+      void removePushSub(subKey);
     }
     return false;
   }
@@ -410,7 +467,7 @@ app.get('/api/push/public-key', (_req, res) => {
   res.json({ publicKey: vapidPublicKey });
 });
 
-app.post('/api/push/subscribe', (req, res) => {
+app.post('/api/push/subscribe', async (req, res) => {
   const body = req.body as {
     subscription?: unknown;
     prefs?: unknown;
@@ -434,21 +491,30 @@ app.post('/api/push/subscribe', (req, res) => {
 
   if (!pushSubscribers.has(key) && !existingPrev && pushSubscribers.size >= MAX_PUSH_SUBSCRIBERS) {
     const oldestKey = pushSubscribers.keys().next().value;
-    if (oldestKey) pushSubscribers.delete(oldestKey);
+    if (oldestKey) {
+      pushSubscribers.delete(oldestKey);
+      if (isFirestoreStoreEnabled()) {
+        void deletePushSubFromFirestore(oldestKey);
+      }
+    }
   }
   const now = Date.now();
-  pushSubscribers.set(key, {
+  const nextEntry: StoredPushSub = {
     subscription: sub,
     prefs,
     lastSalawatMs: existing?.lastSalawatMs ?? now,
     lastIstighfarMs: existing?.lastIstighfarMs ?? now,
     lastNafahaMs: existing?.lastNafahaMs ?? now,
     firedKeys: existing?.firedKeys ?? new Set<string>(),
-  });
+  };
+  pushSubscribers.set(key, nextEntry);
   if (existingPrev && previousKey) {
     pushSubscribers.delete(previousKey);
+    if (isFirestoreStoreEnabled()) {
+      void deletePushSubFromFirestore(previousKey);
+    }
   }
-  const persisted = savePushSubscribersNow();
+  const persisted = await persistPushSub(key, nextEntry);
   if (!persisted) {
     res.status(500).json({ error: 'تعذّر حفظ اشتراك الإشعارات فورياً على الخادم.' });
     return;
@@ -456,11 +522,12 @@ app.post('/api/push/subscribe', (req, res) => {
   res.json({ ok: true, persisted: true });
 });
 
-app.post('/api/push/unsubscribe', (req, res) => {
+app.post('/api/push/unsubscribe', async (req, res) => {
   const body = req.body as { endpoint?: unknown } | undefined;
   if (typeof body?.endpoint === 'string' && isValidPushEndpoint(body.endpoint)) {
-    pushSubscribers.delete(hashEndpoint(body.endpoint));
-    savePushSubscribersNow();
+    const key = hashEndpoint(body.endpoint);
+    pushSubscribers.delete(key);
+    await removePushSub(key);
   }
   res.json({ ok: true });
 });
@@ -484,7 +551,7 @@ function checkServerPushReminders(): {
   isTickRunning = true;
   let checkedSubscribers = 0;
   let notificationsQueued = 0;
-  let stateDirty = false;
+  const dirtySubKeys = new Set<string>();
   try {
     const nowUtcDate = new Date();
     const nowUtcMs = nowUtcDate.getTime();
@@ -500,7 +567,7 @@ function checkServerPushReminders(): {
 
       // Remove only previous-date dedupe keys (never wipe today's keys inside catch-up window)
       if (pruneFiredKeys(entry.firedKeys, dateKey)) {
-        stateDirty = true;
+        dirtySubKeys.add(subKey);
       }
 
       const cityBaseDate = new Date(y, m - 1, d, 12, 0, 0, 0);
@@ -525,7 +592,7 @@ function checkServerPushReminders(): {
           const dedupeKey = `${dateKey}-prayer-${pk}-${prefs.prayerLeadMinutes}`;
           if (!entry.firedKeys.has(dedupeKey)) {
             entry.firedKeys.add(dedupeKey);
-            stateDirty = true;
+            dirtySubKeys.add(subKey);
             notificationsQueued += 1;
             const isExact = prefs.prayerLeadMinutes === 0;
             const chosenVoice =
@@ -558,7 +625,7 @@ function checkServerPushReminders(): {
             const tenKey = `${dateKey}-prayer10-${pk}`;
             if (!entry.firedKeys.has(tenKey)) {
               entry.firedKeys.add(tenKey);
-              stateDirty = true;
+              dirtySubKeys.add(subKey);
               notificationsQueued += 1;
               void sendWebPushPayload(subKey, subscription, {
                 title: `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
@@ -582,7 +649,7 @@ function checkServerPushReminders(): {
         nowUtcMs - entry.lastSalawatMs >= prefs.salawatIntervalMinutes * 60_000
       ) {
         entry.lastSalawatMs = nowUtcMs;
-        stateDirty = true;
+        dirtySubKeys.add(subKey);
         notificationsQueued += 1;
         const phrase = SALAWAT_PHRASES[Math.floor(Math.random() * SALAWAT_PHRASES.length)];
         void sendWebPushPayload(subKey, subscription, {
@@ -603,7 +670,7 @@ function checkServerPushReminders(): {
         nowUtcMs - entry.lastIstighfarMs >= prefs.istighfarIntervalMinutes * 60_000
       ) {
         entry.lastIstighfarMs = nowUtcMs;
-        stateDirty = true;
+        dirtySubKeys.add(subKey);
         notificationsQueued += 1;
         const phrase = ISTIGHFAR_PHRASES[Math.floor(Math.random() * ISTIGHFAR_PHRASES.length)];
         void sendWebPushPayload(subKey, subscription, {
@@ -622,7 +689,7 @@ function checkServerPushReminders(): {
         nowUtcMs - entry.lastNafahaMs >= prefs.nafahatIntervalHours * 3600_000
       ) {
         entry.lastNafahaMs = nowUtcMs;
-        stateDirty = true;
+        dirtySubKeys.add(subKey);
         notificationsQueued += 1;
         const v = QURANIC_NAFAHAT[Math.floor(Math.random() * QURANIC_NAFAHAT.length)];
         void sendWebPushPayload(subKey, subscription, {
@@ -640,7 +707,7 @@ function checkServerPushReminders(): {
         const dKey = `${dateKey}-${hhmm}-${keySuffix}`;
         if (entry.firedKeys.has(dKey)) return;
         entry.firedKeys.add(dKey);
-        stateDirty = true;
+        dirtySubKeys.add(subKey);
         notificationsQueued += 1;
         void sendWebPushPayload(subKey, subscription, {
           title,
@@ -655,8 +722,29 @@ function checkServerPushReminders(): {
       if (prefs.morningAdhkarEnabled && hhmm === prefs.morningAdhkarTime) {
         sendOnce('morning-adhkar', 'أذكار الصباح', 'ابدأ يومك بحصن الله وبركته — افتح أذكار الصباح.', 'general', 'yaqeen-morning');
       }
-      if (prefs.eveningAdhkarEnabled && hhmm === prefs.eveningAdhkarTime) {
-        sendOnce('evening-adhkar', 'أذكار المساء', 'حان وقت أذكار المساء لتحفظ بها ليلتك بإذن الله.', 'general', 'yaqeen-evening');
+      if (prefs.eveningAdhkarEnabled) {
+        const [eh, em] = (prefs.eveningAdhkarTime || '17:30').split(':').map(Number);
+        const configuredMin =
+          Number.isFinite(eh) && Number.isFinite(em) ? eh * 60 + em : 17 * 60 + 30;
+        const maghribMin = times.maghrib.getHours() * 60 + times.maghrib.getMinutes();
+        const effectiveEveningMin = Math.max(configuredMin, maghribMin);
+        // Never send evening adhkar before Maghrib; if configured earlier, send at Maghrib
+        if (minsNow >= effectiveEveningMin && minsNow <= effectiveEveningMin + 2) {
+          const eveningDedupe = `${dateKey}-evening-adhkar`;
+          if (!entry.firedKeys.has(eveningDedupe)) {
+            entry.firedKeys.add(eveningDedupe);
+            dirtySubKeys.add(subKey);
+            notificationsQueued += 1;
+            void sendWebPushPayload(subKey, subscription, {
+              title: 'أذكار المساء',
+              body: 'حان وقت أذكار المساء لتحفظ بها ليلتك بإذن الله.',
+              tag: `yaqeen-evening-${dateKey}`,
+              silent: !prefs.soundEnabled,
+              kind: 'general',
+              url: '/',
+            });
+          }
+        }
       }
       if (prefs.wirdEnabled && hhmm === prefs.wirdTime) {
         sendOnce('wird', 'الورد اليومي من القرآن', 'لا تجعل يومك يمضي بلا تلاوة ولو آيات يسيرة.', 'nafaha', 'yaqeen-wird');
@@ -671,8 +759,15 @@ function checkServerPushReminders(): {
         sendOnce('friday', 'جمعة مباركة', 'لا تنسَ سورة الكهف والإكثار من الصلاة على النبي ﷺ.', 'salawat', 'yaqeen-friday');
       }
     }
-    if (stateDirty) {
-      savePushSubscribersNow();
+    if (dirtySubKeys.size > 0) {
+      if (isFirestoreStoreEnabled()) {
+        for (const k of dirtySubKeys) {
+          const entry = pushSubscribers.get(k);
+          if (entry) void persistPushSub(k, entry);
+        }
+      } else {
+        savePushSubscribersNow();
+      }
     }
     return { checkedSubscribers, notificationsQueued, skippedOverlap: false };
   } finally {
@@ -793,11 +888,19 @@ app.post('/api/contact', async (req, res) => {
       message,
       createdAt: new Date(now).toISOString(),
     };
-    list.push(entry);
-    const saved = writeFileAtomicSync(CONTACT_MESSAGES_FILE, JSON.stringify(list, null, 2));
-    if (!saved) {
-      res.status(500).json({ error: 'تعذّر حفظ الرسالة حالياً، حاول مرة أخرى لاحقاً.' });
-      return;
+    if (isFirestoreStoreEnabled()) {
+      const savedFs = await saveContactMessageToFirestore(entry);
+      if (!savedFs) {
+        res.status(500).json({ error: 'تعذّر حفظ الرسالة حالياً، حاول مرة أخرى لاحقاً.' });
+        return;
+      }
+    } else {
+      list.push(entry);
+      const saved = writeFileAtomicSync(CONTACT_MESSAGES_FILE, JSON.stringify(list, null, 2));
+      if (!saved) {
+        res.status(500).json({ error: 'تعذّر حفظ الرسالة حالياً، حاول مرة أخرى لاحقاً.' });
+        return;
+      }
     }
     prevHits.push(now);
     contactRateMap.set(ipRaw, prevHits);
@@ -1181,7 +1284,7 @@ export class ErrorOverlay extends HTMLElement {}
     }
   }
 
-  loadPushSubscribersFromDisk();
+  await loadPushSubscribers();
   setInterval(checkServerPushReminders, 30_000);
 
   app.listen(PORT, '0.0.0.0', () => {

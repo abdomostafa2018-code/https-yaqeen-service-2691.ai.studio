@@ -1498,8 +1498,26 @@ export default function App() {
       if (notifSettings.morningAdhkarEnabled && hhmm === notifSettings.morningAdhkarTime) {
         fireOnce('adhkar-morning', 'أذكار الصباح', 'حصّن يومك الآن بقراءة أذكار الصباح والسكينة.');
       }
-      if (notifSettings.eveningAdhkarEnabled && hhmm === notifSettings.eveningAdhkarTime) {
-        fireOnce('adhkar-evening', 'أذكار المساء', 'حان وقت أذكار المساء لحفظك وطمأنينة قلبك.');
+      if (notifSettings.eveningAdhkarEnabled) {
+        const [eh, em] = (notifSettings.eveningAdhkarTime || '17:30').split(':').map(Number);
+        const configuredMin =
+          Number.isFinite(eh) && Number.isFinite(em) ? eh * 60 + em : 17 * 60 + 30;
+        const maghribMin = todayTimes.maghrib.getHours() * 60 + todayTimes.maghrib.getMinutes();
+        const effectiveEveningMin = Math.max(configuredMin, maghribMin);
+        // Never fire evening adhkar before Maghrib; if configured earlier, wait until Maghrib
+        if (
+          nowMs >= todayTimes.maghrib.getTime() &&
+          minsNow >= effectiveEveningMin &&
+          minsNow <= effectiveEveningMin + 4
+        ) {
+          const eveningKey = `${dKey}-adhkar-evening`;
+          if (!firedRef.current.has(eveningKey)) {
+            persistFiredKey(eveningKey);
+            pushAlert('أذكار المساء', 'حان وقت أذكار المساء لحفظك وطمأنينة قلبك.', false, {
+              tag: `yaqeen-evening-${dKey}`,
+            });
+          }
+        }
       }
       if (notifSettings.wirdReminderEnabled && hhmm === notifSettings.wirdReminderTime) {
         fireOnce('wird-daily', 'تذكير الورد القرآني', 'لا تنسَ وردك اليومي من كتاب الله ولو بصفحة واحدة.');
@@ -2969,7 +2987,7 @@ export default function App() {
               يقين / Yaqeen
             </span>
             <span aria-hidden="true">·</span>
-            <span>رفيقك اليوم في الصلاه والعادات الصالحه</span>
+            <span>رفيقك اليومي في الصلاة والعادات الصالحة</span>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
             <button type="button" onClick={() => handleNavigate('prayer-guide', { prayerGuideTab: 'steps' })} className="hover:underline">

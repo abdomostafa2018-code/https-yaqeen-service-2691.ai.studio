@@ -784,7 +784,10 @@ export function NotificationsPanel({
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
-                  <span>أذكار المساء</span>
+                  <span>
+                    أذكار المساء
+                    <span className="block text-[11px] opacity-65">لا يُرسل قبل أذان المغرب</span>
+                  </span>
                   <div className="flex items-center gap-2">
                     <input
                       type="time"
