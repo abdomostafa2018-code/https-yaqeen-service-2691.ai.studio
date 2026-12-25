@@ -63,7 +63,15 @@ self.addEventListener('push', (event) => {
   const title = typeof payload.title === 'string' && payload.title ? payload.title : 'يقين / Yaqeen';
   const body = typeof payload.body === 'string' && payload.body ? payload.body : '';
   const isAdhan = Boolean(payload.playAdhan);
-  const silent = Boolean(payload.silent);
+  const isSpeech = isAdhan || payload.type === 'speech' || Boolean(payload.silentSpeech);
+  // Suppress default OS notification chime for Adhan/TTS alerts so it does not overlap spoken audio
+  const silent = isSpeech ? true : Boolean(payload.silent);
+
+  const rawDataUrl = typeof payload.url === 'string' && payload.url.startsWith('/') ? payload.url : '/';
+  const dataUrl =
+    isSpeech && !rawDataUrl.includes('speak=')
+      ? `${rawDataUrl}${rawDataUrl.includes('?') ? '&' : '?'}speak=1`
+      : rawDataUrl;
 
   const options = {
     body,
@@ -74,7 +82,7 @@ self.addEventListener('push', (event) => {
     tag: typeof payload.tag === 'string' && payload.tag ? payload.tag : `yaqeen-${Date.now()}`,
     renotify: true,
     silent,
-    requireInteraction: isAdhan || Boolean(payload.requireInteraction),
+    requireInteraction: isAdhan || isSpeech || Boolean(payload.requireInteraction),
     vibrate: Array.isArray(payload.vibrate)
       ? payload.vibrate
       : isAdhan
@@ -82,11 +90,15 @@ self.addEventListener('push', (event) => {
       : [180, 90, 180],
     timestamp: Date.now(),
     data: {
-      url: typeof payload.url === 'string' && payload.url.startsWith('/') ? payload.url : '/',
+      url: dataUrl,
+      type: isSpeech ? 'speech' : typeof payload.type === 'string' ? payload.type : 'reminder',
+      silentSpeech: isSpeech,
       playAdhan: isAdhan,
-      label: typeof payload.label === 'string' ? payload.label : 'أذان الصلاة',
+      label: typeof payload.label === 'string' ? payload.label : isAdhan ? 'أذان الصلاة' : title,
+      prayer: typeof payload.prayer === 'string' ? payload.prayer : undefined,
       isFajr: Boolean(payload.isFajr),
       voiceId: typeof payload.voiceId === 'string' ? payload.voiceId : undefined,
+      text: typeof payload.text === 'string' ? payload.text : isSpeech ? body : undefined,
       kind: typeof payload.kind === 'string' ? payload.kind : 'general',
     },
   };
@@ -115,6 +127,7 @@ self.addEventListener('push', (event) => {
         icon: '/pwa-192x192.png?v=2',
         badge: '/pwa-192x192.png?v=2',
         tag: options.tag,
+        silent: options.silent,
         data: options.data,
       };
       await self.registration.showNotification(title, minimalOptions);
@@ -127,25 +140,32 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};
+  const isSpeech = Boolean(data.playAdhan) || data.type === 'speech' || Boolean(data.silentSpeech);
   const rawUrl = typeof data.url === 'string' && data.url.startsWith('/') ? data.url : '/';
-  const sep = rawUrl.includes('?') ? '&' : '?';
-  const targetUrl =
-    event.action === 'dua' && !rawUrl.includes('phase=')
-      ? `${rawUrl}${sep}phase=dua`
+  const withSpeak =
+    isSpeech && !rawUrl.includes('speak=')
+      ? `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}speak=1`
       : rawUrl;
+  const sep = withSpeak.includes('?') ? '&' : '?';
+  const targetUrl =
+    event.action === 'dua' && !withSpeak.includes('phase=')
+      ? `${withSpeak}${sep}phase=dua`
+      : withSpeak;
+  const phase = event.action === 'dua' ? 'dua' : 'adhan';
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
         if ('focus' in client) {
           if (typeof client.postMessage === 'function') {
-            if (data.playAdhan) {
+            if (isSpeech) {
               client.postMessage({
-                type: 'YAQEEN_PLAY_ADHAN',
-                label: data.label || 'أذان الصلاة',
-                isFajr: Boolean(data.isFajr),
-                voiceId: data.voiceId || undefined,
-                phase: event.action === 'dua' ? 'dua' : 'adhan',
+                type: 'PLAY_SPEECH',
+                data: {
+                  ...data,
+                  url: targetUrl,
+                  phase,
+                },
               });
             } else {
               client.postMessage({

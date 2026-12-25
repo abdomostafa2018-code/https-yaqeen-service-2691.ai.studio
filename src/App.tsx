@@ -272,6 +272,16 @@ export default function App() {
     initialPhase: 'adhan' | 'dua';
     voiceId: NotificationSettings['adhanVoiceId'];
   } | null>(null);
+  const [pendingSpeech, setPendingSpeech] = useState<{
+    label: string;
+    text?: string;
+    prayer?: string;
+    isFajr: boolean;
+    voiceId: NotificationSettings['adhanVoiceId'];
+    phase: 'adhan' | 'dua';
+    playAdhan: boolean;
+  } | null>(null);
+  const speechAudioRef = useRef<HTMLAudioElement | null>(null);
   const [floatingWidgetEnabled, setFloatingWidgetEnabled] = useState<boolean>(() => {
     try {
       return localStorage.getItem('yaqeen_floating_widget_enabled') === '1';
@@ -346,33 +356,146 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
   }, []);
 
-  // Open full-screen Adhan & Dua video when launched from a Service Worker notification click
+  // Open full-screen Adhan/Dua video or play spoken alert when launched via SW click or ?speak=1
+  const triggerSpokenNotification = (
+    payload: {
+      label: string;
+      text?: string;
+      prayer?: string;
+      isFajr: boolean;
+      voiceId: NotificationSettings['adhanVoiceId'];
+      phase: 'adhan' | 'dua';
+      playAdhan: boolean;
+    },
+    fromUserGesture = false
+  ) => {
+    const liveSettings = {
+      ...DEFAULT_NOTIF_SETTINGS,
+      ...loadLS<Partial<NotificationSettings>>('yaqeen_notif_settings', {}),
+    };
+    if (audioRef.current && !audioRef.current.paused) {
+      audioRef.current.pause();
+      setIsAudioPlaying(false);
+    }
+    if (radioAudioRef.current && !radioAudioRef.current.paused) {
+      radioAudioRef.current.pause();
+      setRadioStatus('idle');
+    }
+    if (speechAudioRef.current) {
+      try {
+        speechAudioRef.current.pause();
+      } catch {
+        // ignore
+      }
+      speechAudioRef.current = null;
+    }
+
+    if (fromUserGesture) {
+      unlockAudioEngine();
+    }
+
+    if (payload.playAdhan) {
+      setPendingSpeech(null);
+      setAdhanVideo({
+        open: true,
+        label: payload.label,
+        isFajr: payload.isFajr,
+        initialPhase: payload.phase,
+        voiceId: payload.voiceId,
+      });
+      return;
+    }
+
+    const matchedVoice = ADHAN_VOICES.find((v) => v.id === payload.voiceId);
+    const hasUserActivation =
+      fromUserGesture ||
+      (typeof navigator !== 'undefined' &&
+        'userActivation' in navigator &&
+        Boolean(navigator.userActivation?.hasBeenActive));
+
+    if (!hasUserActivation) {
+      // Browser will likely block autoplay on a cold launch without user gesture — show direct button
+      setPendingSpeech(payload);
+      return;
+    }
+
+    if (matchedVoice?.url && payload.prayer) {
+      const audio = new Audio(matchedVoice.url);
+      audio.volume = Math.max(0.1, Math.min(1, liveSettings.adhanVolume));
+      speechAudioRef.current = audio;
+      audio
+        .play()
+        .then(() => {
+          setPendingSpeech(null);
+        })
+        .catch(() => {
+          // Autoplay blocked (e.g., NotAllowedError) — expose a clear manual play button
+          setPendingSpeech(payload);
+        });
+      return;
+    }
+
+    const spokenText = (payload.text || payload.label || '').trim();
+    if (spokenText) {
+      setPendingSpeech(null);
+      playMaleNotificationVoice({
+        volume: liveSettings.adhanVolume,
+        spokenFallbackText: spokenText,
+      });
+    }
+  };
+
   useEffect(() => {
     try {
       const params = new URLSearchParams(window.location.search);
       const playParam = params.get('playAdhan');
-      if (playParam) {
+      const speakParam = params.get('speak') === '1';
+      if (playParam || speakParam) {
+        const liveSettings = {
+          ...DEFAULT_NOTIF_SETTINGS,
+          ...loadLS<Partial<NotificationSettings>>('yaqeen_notif_settings', {}),
+        };
+        const prayerParam = params.get('prayer') || playParam || '';
         const vParam = params.get('voice') as NotificationSettings['adhanVoiceId'] | null;
-        const phaseParam = params.get('phase') === 'dua' ? 'dua' : 'adhan';
-        const isFajrParam = params.get('isFajr') === '1' || playParam === 'fajr';
-        const prayerName =
-          playParam === 'fajr' || playParam === 'dhuhr' || playParam === 'asr' || playParam === 'maghrib' || playParam === 'isha'
-            ? `أذان ${PRAYER_LABELS[playParam]}`
-            : 'أذان الصلاة';
-        setAdhanVideo({
-          open: true,
-          label: prayerName,
-          isFajr: isFajrParam,
-          initialPhase: phaseParam,
-          voiceId:
-            vParam && ADHAN_VOICES.some((v) => v.id === vParam)
-              ? vParam
-              : notifSettings.adhanVoiceId,
-        });
+        const phaseParam: 'adhan' | 'dua' = params.get('phase') === 'dua' ? 'dua' : 'adhan';
+        const isFajrParam = params.get('isFajr') === '1' || prayerParam === 'fajr';
+        const textParam = params.get('text')?.trim() || undefined;
+        const isValidPrayer =
+          prayerParam === 'fajr' ||
+          prayerParam === 'dhuhr' ||
+          prayerParam === 'asr' ||
+          prayerParam === 'maghrib' ||
+          prayerParam === 'isha';
+        const prayerLabel = isValidPrayer
+          ? `أذان ${PRAYER_LABELS[prayerParam]}`
+          : playParam
+          ? 'أذان الصلاة'
+          : 'تذكير صوتي من يقين';
+        const resolvedVoice =
+          vParam && ADHAN_VOICES.some((v) => v.id === vParam)
+            ? vParam
+            : liveSettings.adhanVoiceId;
+
+        triggerSpokenNotification(
+          {
+            label: prayerLabel,
+            text: textParam,
+            prayer: isValidPrayer ? prayerParam : undefined,
+            isFajr: isFajrParam,
+            voiceId: resolvedVoice,
+            phase: phaseParam,
+            playAdhan: Boolean(playParam),
+          },
+          false
+        );
+
         params.delete('playAdhan');
+        params.delete('speak');
+        params.delete('prayer');
         params.delete('voice');
         params.delete('isFajr');
         params.delete('phase');
+        params.delete('text');
         const nextQuery = params.toString();
         window.history.replaceState({}, '', `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}`);
       }
@@ -381,28 +504,55 @@ export default function App() {
     }
 
     const onSwMessage = (event: MessageEvent) => {
-      const data = event.data;
+      const msg = event.data;
       const liveSettings = {
         ...DEFAULT_NOTIF_SETTINGS,
         ...loadLS<Partial<NotificationSettings>>('yaqeen_notif_settings', {}),
       };
-      if (data?.type === 'YAQEEN_PLAY_ADHAN') {
-        if (audioRef.current && !audioRef.current.paused) {
-          audioRef.current.pause();
-          setIsAudioPlaying(false);
-        }
-        if (radioAudioRef.current && !radioAudioRef.current.paused) {
-          radioAudioRef.current.pause();
-          setRadioStatus('idle');
-        }
-        setAdhanVideo({
-          open: true,
-          label: data.label || 'أذان الصلاة',
-          isFajr: Boolean(data.isFajr),
-          initialPhase: data.phase === 'dua' ? 'dua' : 'adhan',
-          voiceId: data.voiceId || liveSettings.adhanVoiceId,
-        });
-      } else if (data?.type === 'YAQEEN_NOTIF_CLICK') {
+      if (msg?.type === 'PLAY_SPEECH') {
+        const payload = msg.data || {};
+        const voiceCandidate = payload.voiceId as NotificationSettings['adhanVoiceId'] | undefined;
+        const resolvedVoice =
+          voiceCandidate && ADHAN_VOICES.some((v) => v.id === voiceCandidate)
+            ? voiceCandidate
+            : liveSettings.adhanVoiceId;
+        const prayerKey: string | undefined =
+          typeof payload.prayer === 'string' ? payload.prayer : undefined;
+        const isPrayerKey =
+          prayerKey === 'fajr' ||
+          prayerKey === 'dhuhr' ||
+          prayerKey === 'asr' ||
+          prayerKey === 'maghrib' ||
+          prayerKey === 'isha';
+        const fallbackLabel = isPrayerKey
+          ? `أذان ${PRAYER_LABELS[prayerKey]}`
+          : 'تذكير صوتي من يقين';
+
+        triggerSpokenNotification(
+          {
+            label: typeof payload.label === 'string' && payload.label ? payload.label : fallbackLabel,
+            text: typeof payload.text === 'string' ? payload.text : undefined,
+            prayer: prayerKey,
+            isFajr: Boolean(payload.isFajr) || prayerKey === 'fajr',
+            voiceId: resolvedVoice,
+            phase: payload.phase === 'dua' ? 'dua' : 'adhan',
+            playAdhan: Boolean(payload.playAdhan),
+          },
+          false
+        );
+      } else if (msg?.type === 'YAQEEN_PLAY_ADHAN') {
+        // Backward compatibility with already-shown older Adhan notifications
+        triggerSpokenNotification(
+          {
+            label: msg.label || 'أذان الصلاة',
+            isFajr: Boolean(msg.isFajr),
+            voiceId: msg.voiceId || liveSettings.adhanVoiceId,
+            phase: msg.phase === 'dua' ? 'dua' : 'adhan',
+            playAdhan: true,
+          },
+          false
+        );
+      } else if (msg?.type === 'YAQEEN_NOTIF_CLICK') {
         unlockAudioEngine();
         if (liveSettings.soundEnabled) playGentleChime(liveSettings.adhanVolume);
       }
@@ -3446,6 +3596,41 @@ export default function App() {
           >
             إيقاف الأذان
           </button>
+        </div>
+      )}
+
+      {/* Pending Speech / Autoplay-Blocked Direct Play Button */}
+      {pendingSpeech && !adhanBannerTitle && !adhanVideo?.open && (
+        <div
+          dir="rtl"
+          className="fixed top-20 left-1/2 -translate-x-1/2 z-[60] w-[min(92vw,420px)] rounded-2xl bg-[#14533C] text-white border border-[#E2C27A]/60 shadow-2xl px-4 py-3 flex items-center justify-between gap-3 animate-fade-in"
+        >
+          <div className="min-w-0 flex items-center gap-2.5">
+            <Volume2 className="w-5 h-5 shrink-0 text-[#E2C27A]" />
+            <div className="min-w-0">
+              <div className="text-sm font-bold truncate">{pendingSpeech.label}</div>
+              {pendingSpeech.text && (
+                <div className="text-xs text-white/85 truncate">{pendingSpeech.text}</div>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => triggerSpokenNotification(pendingSpeech, true)}
+              className="px-3.5 py-1.5 rounded-xl bg-[#E2C27A] text-[#0F3D2C] text-xs font-bold hover:bg-[#edd294] transition"
+            >
+              تشغيل الآن
+            </button>
+            <button
+              type="button"
+              aria-label="إغلاق"
+              onClick={() => setPendingSpeech(null)}
+              className="p-1 rounded-lg text-white/80 hover:text-white hover:bg-white/10"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 
