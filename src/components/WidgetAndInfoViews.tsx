@@ -18,6 +18,7 @@ import { QURANIC_NAFAHAT } from '../data/adhanVoices';
 import { COMPREHENSIVE_DUAS, HADITH_LIST } from '../data/hadithDuasData';
 import { ADHKAR_MORNING } from '../data/adhkarData';
 import { saveCardAsImage } from '../utils/saveCardImage';
+import { isCapacitorNative } from '../lib/androidBridge';
 
 export type WidgetMode = 'adhan' | 'adhkar' | 'dua' | 'hadith' | 'ayah';
 
@@ -230,29 +231,31 @@ export function WidgetShowcaseView({
         </div>
       </section>
 
-      {/* Honest Mobile Add-to-Home-Screen Guide */}
-      <section className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-5 sm:p-6 space-y-4">
-        <h2 className="text-base sm:text-lg font-semibold text-[#181A18] dark:text-[#F2EFE9]">
-          إضافة «يقين» واختصاراته إلى الشاشة الرئيسية على الهاتف
-        </h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="rounded-xl bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/8 dark:border-white/8 p-4 space-y-1.5">
-            <h3 className="font-semibold text-sm text-[#14533C] dark:text-[#66C7A3]">هواتف أندرويد (Chrome / Edge)</h3>
-            <p className="text-xs sm:text-sm text-[#5E625D] dark:text-[#A5AEA8] leading-relaxed">
-              افتح قائمة المتصفح (⋮) واختر «إضافة إلى الشاشة الرئيسية» أو «تثبيت التطبيق». بعدها يظهر يقين كأيقونة على شاشتك مع اختصارات سريعة لـ <strong>الأذان والمواقيت، الأذكار، الأدعية، والأحاديث</strong> عند الضغط المطوّل على الأيقونة.
-            </p>
+      {/* Honest Mobile Add-to-Home-Screen Guide (Web/PWA only — hidden inside native app) */}
+      {!isCapacitorNative() && (
+        <section className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-5 sm:p-6 space-y-4">
+          <h2 className="text-base sm:text-lg font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+            إضافة «يقين» واختصاراته إلى الشاشة الرئيسية على الهاتف
+          </h2>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="rounded-xl bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/8 dark:border-white/8 p-4 space-y-1.5">
+              <h3 className="font-semibold text-sm text-[#14533C] dark:text-[#66C7A3]">هواتف أندرويد (Chrome / Edge)</h3>
+              <p className="text-xs sm:text-sm text-[#5E625D] dark:text-[#A5AEA8] leading-relaxed">
+                افتح قائمة المتصفح (⋮) واختر «إضافة إلى الشاشة الرئيسية» أو «تثبيت التطبيق». بعدها يظهر يقين كأيقونة على شاشتك مع اختصارات سريعة لـ <strong>الأذان والمواقيت، الأذكار، الأدعية، والأحاديث</strong> عند الضغط المطوّل على الأيقونة.
+              </p>
+            </div>
+            <div className="rounded-xl bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/8 dark:border-white/8 p-4 space-y-1.5">
+              <h3 className="font-semibold text-sm text-[#14533C] dark:text-[#66C7A3]">هواتف iPhone (Safari)</h3>
+              <p className="text-xs sm:text-sm text-[#5E625D] dark:text-[#A5AEA8] leading-relaxed">
+                اضغط زر المشاركة ثم اختر «إضافة إلى الشاشة الرئيسية» ليُفتح يقين بملء الشاشة مع الويدجت العائم القابل للتبديل بين الأذان والأذكار والأدعية والأحاديث والآيات.
+              </p>
+            </div>
           </div>
-          <div className="rounded-xl bg-[#F8F6F1] dark:bg-[#0D1412] border border-[#181A18]/8 dark:border-white/8 p-4 space-y-1.5">
-            <h3 className="font-semibold text-sm text-[#14533C] dark:text-[#66C7A3]">هواتف iPhone (Safari)</h3>
-            <p className="text-xs sm:text-sm text-[#5E625D] dark:text-[#A5AEA8] leading-relaxed">
-              اضغط زر المشاركة ثم اختر «إضافة إلى الشاشة الرئيسية» ليُفتح يقين بملء الشاشة مع الويدجت العائم القابل للتبديل بين الأذان والأذكار والأدعية والأحاديث والآيات.
-            </p>
-          </div>
-        </div>
-        <p className="text-xs text-[#6B6E68] dark:text-[#9CA5A0] leading-relaxed">
-          ملاحظة صريحة: إضافة ويدجت خارجي مباشر في خلفية نظام أندرويد أو iOS خارج المتصفح يتطلب تطبيقاً أصلياً مثبتاً من المتاجر الرسمية (Google Play / App Store)، ولهذا يتيح لك يقين إضافة اختصاراته للشاشة الرئيسية مع ويدجت عائم متجدد بالضغط عليه.
-        </p>
-      </section>
+          <p className="text-xs text-[#6B6E68] dark:text-[#9CA5A0] leading-relaxed">
+            ملاحظة صريحة: إضافة ويدجت خارجي مباشر في خلفية نظام أندرويد أو iOS خارج المتصفح يتطلب تطبيقاً أصلياً مثبتاً من المتاجر الرسمية (Google Play / App Store)، ولهذا يتيح لك يقين إضافة اختصاراته للشاشة الرئيسية مع ويدجت عائم متجدد بالضغط عليه.
+          </p>
+        </section>
+      )}
     </div>
   );
 }

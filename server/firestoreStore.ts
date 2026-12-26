@@ -51,6 +51,11 @@ export function getFirestoreDb(): Firestore | null {
     // Uses Application Default Credentials (ADC) — never service account JSON keys.
     const app = getApps().length ? getApp() : initializeApp({ projectId });
     cachedDb = dbId === '(default)' ? getFirestore(app) : getFirestore(app, dbId);
+    try {
+      cachedDb.settings({ ignoreUndefinedProperties: true });
+    } catch {
+      // settings may already be frozen if reused across hot reloads
+    }
     return cachedDb;
   } catch (err: unknown) {
     initFailed = true;
@@ -106,6 +111,32 @@ export async function checkFirestoreConnection(): Promise<{
   }
 }
 
+export async function getPushSubStatusInFirestore(key: string): Promise<{
+  ok: boolean;
+  exists: boolean;
+  updatedAt?: string;
+  error?: string;
+}> {
+  const db = getFirestoreDb();
+  if (!db) return { ok: false, exists: false, error: 'Firestore client unavailable' };
+  if (!/^[a-f0-9]{64}$/.test(key)) return { ok: true, exists: false };
+  try {
+    const snap = await db.collection(PUSH_SUBS_COLLECTION).doc(key).get();
+    if (!snap.exists) return { ok: true, exists: false };
+    const data = snap.data() as { updatedAt?: { toDate?: () => Date } | string } | undefined;
+    const updatedAt =
+      data?.updatedAt && typeof data.updatedAt === 'object' && typeof data.updatedAt.toDate === 'function'
+        ? data.updatedAt.toDate().toISOString()
+        : typeof data?.updatedAt === 'string'
+        ? data.updatedAt
+        : undefined;
+    return { ok: true, exists: true, updatedAt };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, exists: false, error: msg };
+  }
+}
+
 export async function loadPushSubsFromFirestore(
   maxCount: number
 ): Promise<{ ok: boolean; items: FirestorePushSubRecord[]; error?: string }> {
@@ -118,11 +149,11 @@ export async function loadPushSubsFromFirestore(
     const items: FirestorePushSubRecord[] = [];
     for (const doc of snap.docs) {
       const data = doc.data() as Partial<FirestorePushSubRecord>;
-      if (!data.subscription || !data.prefs) continue;
+      if (!data.subscription) continue;
       items.push({
         key: doc.id,
         subscription: data.subscription,
-        prefs: data.prefs,
+        prefs: data.prefs && typeof data.prefs === 'object' ? data.prefs : {},
         lastSalawatMs: Number(data.lastSalawatMs) || 0,
         lastIstighfarMs: Number(data.lastIstighfarMs) || 0,
         lastNafahaMs: Number(data.lastNafahaMs) || 0,

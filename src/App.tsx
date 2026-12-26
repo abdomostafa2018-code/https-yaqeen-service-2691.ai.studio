@@ -114,10 +114,18 @@ import { loadKhatmahState } from './components/KhatmahPlannerPanel';
 import { AdhanVideoOverlay } from './components/AdhanVideoOverlay';
 import { SHEIKH_MUHAMMAD_OBADA_RECITER } from './components/ListenQuranView';
 import {
+  checkNativeNotificationPermissions,
+  configureNativeStatusBar,
   ensureYaqeenAndroidChannels,
+  isCapacitorNative,
+  registerAndroidBackButtonListener,
   registerAndroidNotificationTapListener,
+  registerNativePushListeners,
+  registerNativeResumeListener,
+  requestNativeNotificationPermissions,
   scheduleAndroidPrayerNotifications,
-} from './utils/capacitorBridge';
+  sendNativeDiagnosticNotification,
+} from './lib/androidBridge';
 
 const PrayerGuideView = lazy(() => import('./components/PrayerGuideView').then((m) => ({ default: m.PrayerGuideView })));
 const MushafAudioView = lazy(() => import('./components/MushafAudioView').then((m) => ({ default: m.MushafAudioView })));
@@ -676,7 +684,16 @@ export default function App() {
       }
     };
     navigator.serviceWorker?.addEventListener('message', onSwMessage);
-    const removeAndroidTapListener = registerAndroidNotificationTapListener((payload) => {
+    const handleNativeSpeechTap = (payload: {
+      nid?: string;
+      prayer?: string;
+      label?: string;
+      text?: string;
+      voiceId?: NotificationSettings['adhanVoiceId'];
+      isFajr?: boolean;
+      playAdhan?: boolean;
+      phase?: 'adhan' | 'dua';
+    }) => {
       const nid = typeof payload.nid === 'string' ? payload.nid.trim() : '';
       if (nid) {
         if (hasHandledNid(nid)) return;
@@ -702,10 +719,15 @@ export default function App() {
         },
         false
       );
+    };
+    const removeAndroidTapListener = registerAndroidNotificationTapListener(handleNativeSpeechTap);
+    const removeNativePushListeners = registerNativePushListeners({
+      onTap: handleNativeSpeechTap,
     });
     return () => {
       navigator.serviceWorker?.removeEventListener('message', onSwMessage);
       removeAndroidTapListener();
+      removeNativePushListeners();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1083,8 +1105,29 @@ export default function App() {
     text: string;
   } | null>(null);
 
-  // Keep Notification.permission in sync whenever the user returns from browser settings
+  // Keep Notification.permission (Web) or Capacitor native permissions in sync
   useEffect(() => {
+    if (isCapacitorNative()) {
+      const syncNative = () => {
+        void checkNativeNotificationPermissions().then((perms) => {
+          setNotifPermission(
+            perms.local === 'granted'
+              ? 'granted'
+              : perms.local === 'denied'
+              ? 'denied'
+              : perms.local === 'unsupported'
+              ? 'unsupported'
+              : 'default'
+          );
+          if (perms.local === 'granted') {
+            setPushActive(true);
+          }
+        });
+      };
+      syncNative();
+      const removeResume = registerNativeResumeListener(syncNative);
+      return () => removeResume();
+    }
     if (typeof window === 'undefined' || !('Notification' in window)) {
       setNotifPermission('unsupported');
       return;
@@ -1115,8 +1158,17 @@ export default function App() {
     };
   }, []);
 
-  // Check Service Worker status & keep existing Web Push subscription synced automatically
+  // Configure native StatusBar / NavigationBar with Yaqeen green brand colors
   useEffect(() => {
+    void configureNativeStatusBar(isDark);
+  }, [isDark]);
+
+  // Check Service Worker status & keep Web Push subscription synced ONLY outside Capacitor native mode
+  useEffect(() => {
+    if (isCapacitorNative()) {
+      setSwStatus('ready');
+      return;
+    }
     let cancelled = false;
     waitForActiveServiceWorker(4000)
       .then((res) => {
@@ -1154,12 +1206,18 @@ export default function App() {
     };
   }, [notifSettings, selectedCity, methodId, notifPermission]);
 
-  // Native Capacitor Android: ensure channels exist and schedule exact on-device prayer alarms
+  // Native Capacitor: ensure channels exist and schedule prayer & pre-Adhan alerts on open, settings/city/method change, new day, and app resume
   useEffect(() => {
-    void ensureYaqeenAndroidChannels().then(() =>
-      scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId)
-    );
-  }, [notifSettings, selectedCity, methodId]);
+    if (!isCapacitorNative()) return;
+    const runSchedule = () => {
+      void ensureYaqeenAndroidChannels().then(() =>
+        scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId)
+      );
+    };
+    runSchedule();
+    const removeResume = registerNativeResumeListener(runSchedule);
+    return () => removeResume();
+  }, [notifSettings, selectedCity, methodId, dateKey]);
 
   useEffect(() => {
     try {
@@ -1431,6 +1489,37 @@ export default function App() {
   };
 
   const handleEnableBackgroundPush = async (): Promise<boolean> => {
+    if (isCapacitorNative()) {
+      setPushBusy(true);
+      setPushFeedback(null);
+      try {
+        const perms = await requestNativeNotificationPermissions();
+        if (perms.local === 'granted') {
+          setNotifPermission('granted');
+          setPushActive(true);
+          const count = await scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId);
+          const msg = `تم تفعيل إشعارات التطبيق وجدولة ${count} تنبيه للأذان وما قبل الصلاة بنجاح.`;
+          setPushFeedback({ type: 'success', text: msg });
+          pushAlert('تم تفعيل الإشعارات', msg, false);
+          return true;
+        }
+        if (perms.local === 'denied') {
+          setNotifPermission('denied');
+          setPushActive(false);
+          const msg = 'تم رفض إذن الإشعارات من إعدادات الهاتف. افتح إعدادات التطبيق واسمح بالإشعارات.';
+          setPushFeedback({ type: 'error', text: msg });
+          return false;
+        }
+        setNotifPermission('default');
+        setPushFeedback({
+          type: 'warning',
+          text: 'لم تكتمل الموافقة على إذن الإشعارات بعد. اضغط الزر مجدداً واختر السماح.',
+        });
+        return false;
+      } finally {
+        setPushBusy(false);
+      }
+    }
     if (typeof window === 'undefined' || !('Notification' in window)) {
       const msg =
         'متصفحك الحالي لا يدعم إشعارات المتصفح/الخلفية. على آيفون أضف الموقع إلى الشاشة الرئيسية أولاً (iOS 16.4+).';
@@ -1508,6 +1597,22 @@ export default function App() {
   ) => {
     unlockAudioEngine();
     setPushFeedback(null);
+    if (isCapacitorNative()) {
+      const chosenVoice = voiceId ?? notifSettings.adhanVoiceId;
+      const res = await sendNativeDiagnosticNotification(
+        kind === 'adhan' ? 'adhan' : 'pre-prayer',
+        chosenVoice,
+        selectedCity.name,
+        'الظهر',
+        notifSettings.prayerLeadMinutes > 0 ? notifSettings.prayerLeadMinutes : 10
+      );
+      setPushFeedback(
+        res.ok
+          ? { type: 'success', text: 'تمت جدولة إشعار التجربة وسيظهر في شريط الهاتف خلال ثانيتين.' }
+          : { type: 'error', text: res.error || 'تعذّر إرسال إشعار التجربة على الهاتف.' }
+      );
+      return;
+    }
     if (typeof window === 'undefined' || !('Notification' in window)) {
       const msg = 'متصفحك الحالي لا يدعم إشعارات المتصفح.';
       setPushFeedback({ type: 'error', text: msg });
@@ -2679,6 +2784,81 @@ export default function App() {
     setRouteHistory((prev) => prev.slice(0, -1));
     restoreNavEntry(lastEntry);
   };
+
+  // Android Hardware Back Button: close open modals/drawers/menus first, then navigate back
+  const backButtonStateRef = useRef({
+    adhanVideoOpen: false,
+    pendingSpeechOpen: false,
+    searchOpen: false,
+    serenityOpen: false,
+    notifBarOpen: false,
+    notifOpen: false,
+    mobileMenuOpen: false,
+    whatsNewOpen: false,
+    dailyWelcomeOpen: false,
+    route: 'home' as AppRoute,
+    handleGoBack: () => {},
+  });
+  backButtonStateRef.current = {
+    adhanVideoOpen: Boolean(adhanVideo?.open),
+    pendingSpeechOpen: Boolean(pendingSpeech),
+    searchOpen,
+    serenityOpen,
+    notifBarOpen,
+    notifOpen,
+    mobileMenuOpen,
+    whatsNewOpen,
+    dailyWelcomeOpen,
+    route,
+    handleGoBack,
+  };
+
+  useEffect(() => {
+    return registerAndroidBackButtonListener(() => {
+      const s = backButtonStateRef.current;
+      if (s.adhanVideoOpen) {
+        setAdhanVideo(null);
+        return true;
+      }
+      if (s.pendingSpeechOpen) {
+        setPendingSpeech(null);
+        return true;
+      }
+      if (s.searchOpen) {
+        setSearchOpen(false);
+        return true;
+      }
+      if (s.serenityOpen) {
+        setSerenityOpen(false);
+        return true;
+      }
+      if (s.notifBarOpen) {
+        setNotifBarOpen(false);
+        return true;
+      }
+      if (s.notifOpen) {
+        setNotifOpen(false);
+        return true;
+      }
+      if (s.mobileMenuOpen) {
+        setMobileMenuOpen(false);
+        return true;
+      }
+      if (s.whatsNewOpen) {
+        setWhatsNewOpen(false);
+        return true;
+      }
+      if (s.dailyWelcomeOpen) {
+        setDailyWelcomeOpen(false);
+        return true;
+      }
+      if (s.route !== 'home' || routeHistoryRef.current.length > 0) {
+        s.handleGoBack();
+        return true;
+      }
+      return false;
+    });
+  }, []);
 
   const isWirdMissedToday = useMemo(() => {
     const state = loadKhatmahState();
@@ -4085,6 +4265,9 @@ export default function App() {
         onEnableBackgroundPush={() => {
           void handleEnableBackgroundPush();
         }}
+        onRescheduleNativePrayers={() =>
+          scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId)
+        }
         onCheckUpdate={() => {
           try {
             window.dispatchEvent(new CustomEvent('yaqeen-check-update'));
@@ -4379,9 +4562,13 @@ export default function App() {
                       : notifPermission === 'granted'
                       ? 'إذن الإشعارات ممنوح — اضغط لإكمال ربط إشعارات الخلفية.'
                       : notifPermission === 'denied'
-                      ? 'تم رفض إذن الإشعارات من إعدادات المتصفح.'
+                      ? isCapacitorNative()
+                        ? 'تم رفض إذن الإشعارات من إعدادات التطبيق في الهاتف.'
+                        : 'تم رفض إذن الإشعارات من إعدادات المتصفح.'
                       : notifPermission === 'unsupported'
-                      ? 'المتصفح الحالي لا يدعم إشعارات الشريط.'
+                      ? isCapacitorNative()
+                        ? 'فعّل إشعارات التطبيق من الإعدادات لتصلك مواقيت الصلاة والأذان.'
+                        : 'المتصفح الحالي لا يدعم إشعارات الشريط.'
                       : 'فعّل إشعارات الشريط لتصلك على الهاتف حتى خارج التطبيق.'}
                   </span>
                   {notifPermission !== 'denied' &&

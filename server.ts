@@ -11,9 +11,11 @@ import { CITIES, calculatePrayerTimes, getCityLocalParts, isValidIanaTimezone, P
 import { ISTIGHFAR_PHRASES, QURANIC_NAFAHAT, SALAWAT_PHRASES } from './src/data/adhanVoices.ts';
 import type { CalculationMethodId } from './src/types.ts';
 import {
+  checkFirestoreConnection,
   claimPushFiredKeyInFirestore,
   claimPushPeriodicSlotInFirestore,
   deletePushSubFromFirestore,
+  getPushSubStatusInFirestore,
   isFirestoreStoreEnabled,
   loadPushSubsFromFirestore,
   saveContactMessageToFirestore,
@@ -301,6 +303,8 @@ const FIRESTORE_SYNC_FAILURE_BACKOFF_MS = 5 * 60_000;
 let lastFirestoreSyncMs = 0;
 let lastFirestoreSyncFailureMs = 0;
 
+const recentlyUpsertedMs = new Map<string, number>();
+
 function applyLoadedFirestoreSubs(items: Array<{
   key: string;
   subscription: webpush.PushSubscription;
@@ -327,6 +331,9 @@ function applyLoadedFirestoreSubs(items: Array<{
   }
   for (const existingKey of Array.from(pushSubscribers.keys())) {
     if (!nextKeys.has(existingKey)) {
+      const upsertedAt = recentlyUpsertedMs.get(existingKey) ?? 0;
+      // Guard newly registered Android/iPhone subscribers from concurrent stale sync deletes
+      if (now - upsertedAt < 120_000) continue;
       pushSubscribers.delete(existingKey);
     }
   }
@@ -512,7 +519,13 @@ async function sendWebPushPayload(
   } catch (err: unknown) {
     const status = (err as { statusCode?: number })?.statusCode;
     const msg = err instanceof Error ? err.message : String(err);
-    console.warn(`[push] send failed (status=${status ?? 'unknown'}): ${msg}`);
+    let endpointHost = 'unknown';
+    try {
+      endpointHost = new URL(sub.endpoint).hostname;
+    } catch {
+      // ignore
+    }
+    console.warn(`[push] send failed (host=${endpointHost}, status=${status ?? 'unknown'}): ${msg}`);
     if (status === 404 || status === 410) {
       pushSubscribers.delete(subKey);
       await removePushSub(subKey);
@@ -591,8 +604,10 @@ app.post('/api/push/subscribe', async (req, res) => {
     firedKeys: existing?.firedKeys ?? new Set<string>(),
   };
   pushSubscribers.set(key, nextEntry);
+  recentlyUpsertedMs.set(key, now);
   if (existingPrev && previousKey) {
     pushSubscribers.delete(previousKey);
+    recentlyUpsertedMs.delete(previousKey);
     if (isFirestoreStoreEnabled()) {
       await deletePushSubFromFirestore(previousKey);
     }
@@ -602,7 +617,56 @@ app.post('/api/push/subscribe', async (req, res) => {
     res.status(500).json({ error: 'تعذّر حفظ اشتراك الإشعارات فورياً على الخادم.' });
     return;
   }
-  res.json({ ok: true, persisted: true });
+  res.json({ ok: true, persisted: true, storeMode: isFirestoreStoreEnabled() ? 'firestore' : 'file' });
+});
+
+app.post('/api/push/status', async (req, res) => {
+  const body = req.body as { endpoint?: unknown; subscription?: { endpoint?: unknown } } | undefined;
+  const endpointRaw =
+    typeof body?.endpoint === 'string'
+      ? body.endpoint
+      : typeof body?.subscription?.endpoint === 'string'
+      ? body.subscription.endpoint
+      : '';
+  const validEndpoint = isValidPushEndpoint(endpointRaw) ? endpointRaw : null;
+  const key = validEndpoint ? hashEndpoint(validEndpoint) : null;
+  const useFirestore = isFirestoreStoreEnabled();
+
+  if (!useFirestore) {
+    res.json({
+      ok: true,
+      vapidReady,
+      storeMode: 'file',
+      firestoreConnected: false,
+      registered: key ? pushSubscribers.has(key) : false,
+    });
+    return;
+  }
+
+  const conn = await checkFirestoreConnection();
+  let registered = key ? pushSubscribers.has(key) : false;
+  let lastUpdatedAt: string | undefined;
+  let subError: string | undefined;
+
+  if (key && conn.ok) {
+    const docStatus = await getPushSubStatusInFirestore(key);
+    if (docStatus.ok) {
+      registered = docStatus.exists;
+      lastUpdatedAt = docStatus.updatedAt;
+    } else {
+      subError = docStatus.error;
+    }
+  }
+
+  res.json({
+    ok: true,
+    vapidReady,
+    storeMode: 'firestore',
+    firestoreConnected: conn.ok,
+    firestoreError: conn.ok ? undefined : conn.errorMessage || subError,
+    registered,
+    lastUpdatedAt,
+  });
 });
 
 app.post('/api/push/unsubscribe', async (req, res) => {
@@ -610,6 +674,7 @@ app.post('/api/push/unsubscribe', async (req, res) => {
   if (typeof body?.endpoint === 'string' && isValidPushEndpoint(body.endpoint)) {
     const key = hashEndpoint(body.endpoint);
     pushSubscribers.delete(key);
+    recentlyUpsertedMs.delete(key);
     await removePushSub(key);
   }
   res.json({ ok: true });
@@ -690,8 +755,10 @@ async function checkServerPushReminders(): Promise<{
             entry.firedKeys.add(dedupeKey);
             return false;
           }
-          if (claim !== 'claimed') {
-            return false;
+          if (claim === 'error') {
+            // Never silently drop prayer/Adhan alerts on transient Firestore transaction errors —
+            // fall back safely to per-instance in-memory dedupe so Android & iPhone still receive alerts.
+            console.warn(`[firestore] claimFiredKey fallback to in-memory dedupe for ${dedupeKey}`);
           }
           entry.firedKeys.add(dedupeKey);
           return true;
@@ -717,8 +784,8 @@ async function checkServerPushReminders(): Promise<{
             entry[field] = nowUtcMs;
             return false;
           }
-          if (claim !== 'claimed') {
-            return false;
+          if (claim === 'error') {
+            console.warn(`[firestore] claimPeriodic fallback to in-memory dedupe for ${field}`);
           }
           entry[field] = nowUtcMs;
           return true;

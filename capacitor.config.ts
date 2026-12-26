@@ -36,6 +36,14 @@ const config = {
       iconColor: '#184534',
       sound: 'default',
     },
+    PushNotifications: {
+      presentationOptions: ['badge', 'sound', 'alert'],
+    },
+    StatusBar: {
+      style: 'DARK',
+      backgroundColor: '#184534',
+      overlaysWebView: false,
+    },
     SplashScreen: {
       launchShowDuration: 1200,
       launchAutoHide: true,

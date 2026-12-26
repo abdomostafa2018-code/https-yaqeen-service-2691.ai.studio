@@ -385,3 +385,56 @@ export async function sendServerPushTest(
     };
   }
 }
+
+export interface ServerPushDiagnosticStatus {
+  ok: boolean;
+  vapidReady: boolean;
+  storeMode: 'firestore' | 'file' | 'unknown';
+  firestoreConnected: boolean;
+  firestoreError?: string;
+  registered: boolean;
+  lastUpdatedAt?: string;
+}
+
+export async function fetchServerPushStatus(): Promise<ServerPushDiagnosticStatus> {
+  try {
+    const sub = await getActivePushSubscription();
+    const res = await fetch('/api/push/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      cache: 'no-store',
+      body: JSON.stringify({
+        endpoint: sub?.endpoint,
+      }),
+    });
+    if (!res.ok) {
+      return {
+        ok: false,
+        vapidReady: false,
+        storeMode: 'unknown',
+        firestoreConnected: false,
+        registered: false,
+        firestoreError: `تعذّر قراءة حالة الخادم (HTTP ${res.status})`,
+      };
+    }
+    const data = (await res.json()) as Partial<ServerPushDiagnosticStatus>;
+    return {
+      ok: Boolean(data.ok),
+      vapidReady: Boolean(data.vapidReady),
+      storeMode: data.storeMode === 'firestore' ? 'firestore' : data.storeMode === 'file' ? 'file' : 'unknown',
+      firestoreConnected: Boolean(data.firestoreConnected),
+      firestoreError: data.firestoreError,
+      registered: Boolean(data.registered),
+      lastUpdatedAt: data.lastUpdatedAt,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      vapidReady: false,
+      storeMode: 'unknown',
+      firestoreConnected: false,
+      registered: false,
+      firestoreError: err instanceof Error ? err.message : 'تعذّر الاتصال بالخادم',
+    };
+  }
+}

@@ -299,3 +299,23 @@ html.is-iphone-standalone .overflow-y-auto {
   -webkit-overflow-scrolling: touch;
 }
 
+/* Android Capacitor Native WebView — keep header clear of StatusBar and respect system bars */
+html.is-capacitor-android body {
+  direction: rtl;
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.is-capacitor-android .yaqeen-header {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+html.is-capacitor-android .yaqeen-notif-drawer {
+  height: 100dvh;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+html.is-capacitor-android .yaqeen-bottom-bar {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}

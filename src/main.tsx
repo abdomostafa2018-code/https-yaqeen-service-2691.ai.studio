@@ -2,9 +2,12 @@ import { createRoot } from 'react-dom/client';
 import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
+import { applyNativePlatformClasses, isCapacitorNative } from './lib/androidBridge';
 
-// Register Service Worker with automatic update checks on reopen and an in-app update event
-try {
+applyNativePlatformClasses();
+
+// Register Service Worker ONLY on web/PWA — decoupled in Capacitor native mode
+if (!isCapacitorNative()) try {
   let applySWUpdate: ((reloadPage?: boolean) => Promise<void>) | null = null;
   const dispatchUpdateAvailable = () => {
     try {

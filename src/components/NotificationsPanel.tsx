@@ -19,6 +19,19 @@ import type { CalculationMethodId, CityInfo, NotificationSettings, PrayerKey } f
 import { CALCULATION_METHODS, CITIES, PRAYER_LABELS } from '../utils/prayerTimes';
 import { ADHAN_VOICES } from '../data/adhanVoices';
 import { unlockAudioEngine } from '../utils/sound';
+import {
+  ANDROID_CHANNELS,
+  type NativeNotificationDiagnostics,
+  getNativeNotificationDiagnostics,
+  isAndroidNative,
+  isCapacitorNative,
+  openAndroidAppNotificationSettings,
+  openAndroidBatteryOptimizationSettings,
+  openAndroidExactAlarmSettings,
+  requestNativeNotificationPermissions,
+  sendNativeDiagnosticNotification,
+} from '../lib/androidBridge';
+import { type ServerPushDiagnosticStatus, fetchServerPushStatus } from '../utils/webPush';
 
 interface NotificationsPanelProps {
   isOpen: boolean;
@@ -49,6 +62,7 @@ interface NotificationsPanelProps {
   swStatus?: 'checking' | 'ready' | 'missing' | 'unsupported';
   onEnableBackgroundPush?: () => void;
   onTestAdhanNotification?: (voiceId: NotificationSettings['adhanVoiceId']) => void;
+  onRescheduleNativePrayers?: () => Promise<number>;
 }
 
 const NOTIF_PRAYERS: Exclude<PrayerKey, 'sunrise'>[] = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'];
@@ -112,10 +126,31 @@ export function NotificationsPanel({
   swStatus = 'checking',
   onEnableBackgroundPush,
   onTestAdhanNotification,
+  onRescheduleNativePrayers,
 }: NotificationsPanelProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('adhan');
   const [previewVoiceId, setPreviewVoiceId] = useState<string | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const nativeMode = isCapacitorNative();
+  const androidNative = isAndroidNative();
+  const [nativeDiag, setNativeDiag] = useState<NativeNotificationDiagnostics | null>(null);
+  const [serverDiag, setServerDiag] = useState<ServerPushDiagnosticStatus | null>(null);
+  const [diagBusy, setDiagBusy] = useState(false);
+  const [diagNotice, setDiagNotice] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+
+  const refreshDiagnostics = async () => {
+    setDiagBusy(true);
+    try {
+      const [nDiag, sDiag] = await Promise.all([
+        getNativeNotificationDiagnostics(),
+        fetchServerPushStatus(),
+      ]);
+      setNativeDiag(nDiag);
+      setServerDiag(sDiag);
+    } finally {
+      setDiagBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (!isOpen) {
@@ -123,7 +158,9 @@ export function NotificationsPanel({
         previewAudioRef.current.pause();
         setPreviewVoiceId(null);
       }
+      return;
     }
+    void refreshDiagnostics();
   }, [isOpen]);
 
   useEffect(() => {
@@ -280,87 +317,340 @@ export function NotificationsPanel({
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {activeTab === 'adhan' && (
             <>
-              {/* Mobile Notification Bar & Background Push Card */}
-              <section className="rounded-2xl bg-gradient-to-l from-[#0E3B2B] to-[#14533C] text-white border border-[#E2C27A]/40 p-4 space-y-2.5 shadow-sm">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-1.5">
+              {/* Native Android/iOS Notification Status & Diagnostics Card OR Web/PWA Push Card */}
+              {nativeMode ? (
+                <section className="rounded-2xl bg-gradient-to-l from-[#0E3B2B] to-[#14533C] text-white border border-[#E2C27A]/40 p-4 space-y-3 shadow-sm">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
                       <h3 className="text-sm font-semibold text-[#F6DF9F]">
-                        إشعارات شريط الموبايل والخلفية
+                        {androidNative ? 'حالة إشعارات أندرويد (تطبيق يقين)' : 'حالة الإشعارات المحلية (تطبيق يقين)'}
                       </h3>
-                      <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-[#E2C27A] text-[#111A16]">
-                        NEW
-                      </span>
+                      <p className="text-[11px] text-white/85 mt-0.5 leading-relaxed">
+                        تُجدول مواقيت الأذان وتنبيه «اقتربت الصلاة» محلياً على جهازك بدون الاعتماد على Service Worker أو المتصفح.
+                      </p>
                     </div>
-                    <p className="text-[11px] text-white/85 mt-0.5 leading-relaxed">
-                      لتصلك تنبيهات الأذان و«صلِّ على محمد ﷺ» والاستغفار والنفحات على شريط الإشعارات بصوت واهتزاز حتى لو التطبيق مغلق أو الهاتف مقفل.
-                    </p>
+                    <button
+                      type="button"
+                      disabled={diagBusy}
+                      onClick={() => void refreshDiagnostics()}
+                      className="shrink-0 p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white disabled:opacity-50"
+                      aria-label="تحديث التشخيص"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${diagBusy ? 'animate-spin' : ''}`} />
+                    </button>
                   </div>
-                  <span
-                    className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                      permission === 'granted' && pushActive
-                        ? 'bg-[#66C7A3] text-[#092118]'
+
+                  {/* Real status summary rows */}
+                  <div className="grid grid-cols-2 gap-2 text-[11px]">
+                    <div className="rounded-xl bg-black/20 border border-white/10 px-2.5 py-2">
+                      <span className="text-white/70 block">إذن الإشعارات (POST_NOTIFICATIONS)</span>
+                      <strong className={nativeDiag?.localPermission === 'granted' ? 'text-[#7BE3BC]' : 'text-[#F6DF9F]'}>
+                        {nativeDiag?.localPermission === 'granted'
+                          ? 'مسموح'
+                          : nativeDiag?.localPermission === 'denied'
+                          ? 'مرفوض'
+                          : 'بانتظار السماح'}
+                      </strong>
+                    </div>
+                    {androidNative && (
+                      <div className="rounded-xl bg-black/20 border border-white/10 px-2.5 py-2">
+                        <span className="text-white/70 block">قناة {ANDROID_CHANNELS.REMINDERS}</span>
+                        <strong className={nativeDiag?.remindersChannelReady ? 'text-[#7BE3BC]' : 'text-[#F6DF9F]'}>
+                          {nativeDiag?.remindersChannelReady ? 'جاهزة' : 'ستُنشأ تلقائياً'}
+                        </strong>
+                      </div>
+                    )}
+                    {androidNative && (
+                      <div className="rounded-xl bg-black/20 border border-white/10 px-2.5 py-2">
+                        <span className="text-white/70 block">المنبهات الدقيقة (Exact Alarms)</span>
+                        <strong className={nativeDiag?.exactAlarmStatus === 'granted' ? 'text-[#7BE3BC]' : 'text-[#F6DF9F]'}>
+                          {nativeDiag?.exactAlarmStatus === 'granted'
+                            ? 'مفعّلة'
+                            : nativeDiag?.exactAlarmStatus === 'denied'
+                            ? 'مقيّدة (بديل آمن)'
+                            : 'افتراضية'}
+                        </strong>
+                      </div>
+                    )}
+                    <div className="rounded-xl bg-black/20 border border-white/10 px-2.5 py-2">
+                      <span className="text-white/70 block">التنبيهات المجدولة فعلياً</span>
+                      <strong className="text-white tabular-nums">
+                        {nativeDiag?.pendingPrayerCount ?? nativeDiag?.lastScheduledCount ?? 0} تنبيه
+                      </strong>
+                    </div>
+                    <div className="rounded-xl bg-black/20 border border-white/10 px-2.5 py-2">
+                      <span className="text-white/70 block">آخر جدولة</span>
+                      <strong className="text-white tabular-nums">
+                        {nativeDiag?.lastScheduledAt
+                          ? new Date(nativeDiag.lastScheduledAt).toLocaleTimeString('ar-EG', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })
+                          : 'لم تتم بعد'}
+                      </strong>
+                    </div>
+                    <div className="rounded-xl bg-black/20 border border-white/10 px-2.5 py-2">
+                      <span className="text-white/70 block">حالة ربط Firestore / التوكن</span>
+                      <strong className={nativeDiag?.pushTokenPresent || serverDiag?.firestoreConnected ? 'text-[#7BE3BC]' : 'text-[#F6DF9F]'}>
+                        {nativeDiag?.pushTokenPresent
+                          ? 'توكن مسجّل'
+                          : serverDiag?.storeMode === 'firestore'
+                          ? serverDiag.firestoreConnected
+                            ? 'Firestore متصل'
+                            : 'تعذّر Firestore'
+                          : serverDiag?.storeMode === 'file'
+                          ? 'خادم محلي'
+                          : 'محلي فقط'}
+                      </strong>
+                    </div>
+                  </div>
+
+                  {nativeDiag?.localPermission !== 'granted' && (
+                    <button
+                      type="button"
+                      disabled={diagBusy}
+                      onClick={async () => {
+                        setDiagBusy(true);
+                        const perms = await requestNativeNotificationPermissions();
+                        if (perms.local === 'granted' && onRescheduleNativePrayers) {
+                          const count = await onRescheduleNativePrayers();
+                          setDiagNotice({ type: 'success', text: `تم منح الإذن وجدولة ${count} تنبيه للصلاة.` });
+                        } else if (perms.local === 'denied') {
+                          setDiagNotice({
+                            type: 'error',
+                            text: 'تم رفض إذن الإشعارات — استخدم زر «إعدادات الإشعارات» بالأسفل للسماح بها.',
+                          });
+                        }
+                        await refreshDiagnostics();
+                      }}
+                      className="w-full py-2 px-3 rounded-xl bg-[#E2C27A] text-[#111A16] text-xs font-bold hover:bg-[#f0d89d] disabled:opacity-60 transition-colors"
+                    >
+                      السماح بالإشعارات وجدولة المواقيت الآن
+                    </button>
+                  )}
+
+                  {/* Diagnostic test buttons */}
+                  <div className="grid grid-cols-1 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={diagBusy}
+                      onClick={async () => {
+                        setDiagBusy(true);
+                        const res = await sendNativeDiagnosticNotification(
+                          'adhan',
+                          settings.adhanVoiceId,
+                          selectedCity.name
+                        );
+                        setDiagNotice(
+                          res.ok
+                            ? { type: 'success', text: 'سيصل «اختبار إشعار الأذان الآن» خلال ثانيتين.' }
+                            : { type: 'error', text: res.error || 'تعذّر إرسال اختبار الأذان.' }
+                        );
+                        await refreshDiagnostics();
+                      }}
+                      className="w-full py-2 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors"
+                    >
+                      اختبار إشعار الأذان الآن
+                    </button>
+                    <button
+                      type="button"
+                      disabled={diagBusy}
+                      onClick={async () => {
+                        setDiagBusy(true);
+                        const res = await sendNativeDiagnosticNotification(
+                          'pre-prayer',
+                          settings.adhanVoiceId,
+                          selectedCity.name,
+                          'الظهر',
+                          settings.prayerLeadMinutes > 0 ? settings.prayerLeadMinutes : 10
+                        );
+                        setDiagNotice(
+                          res.ok
+                            ? { type: 'success', text: 'سيصل «اختبار تنبيه قبل الصلاة» خلال ثانيتين.' }
+                            : { type: 'error', text: res.error || 'تعذّر إرسال تنبيه قبل الصلاة.' }
+                        );
+                        await refreshDiagnostics();
+                      }}
+                      className="w-full py-2 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors"
+                    >
+                      اختبار تنبيه قبل الصلاة
+                    </button>
+                    <button
+                      type="button"
+                      disabled={diagBusy}
+                      onClick={async () => {
+                        setDiagBusy(true);
+                        if (onRescheduleNativePrayers) {
+                          const count = await onRescheduleNativePrayers();
+                          setDiagNotice({
+                            type: count > 0 ? 'success' : 'info',
+                            text:
+                              count > 0
+                                ? `تمت إعادة جدولة ${count} تنبيه للأذان وما قبل الصلاة بنجاح.`
+                                : 'لم تُجدول تنبيهات — تأكد من تفعيل زر التنبيهات ومنح إذن الإشعارات.',
+                          });
+                        }
+                        await refreshDiagnostics();
+                      }}
+                      className="w-full py-2 px-3 rounded-xl bg-[#E2C27A] text-[#111A16] text-xs font-bold hover:bg-[#f0d89d] disabled:opacity-60 transition-colors"
+                    >
+                      إعادة جدولة المواقيت الآن
+                    </button>
+                  </div>
+
+                  {/* Android system settings helpers */}
+                  {androidNative && (
+                    <div className="grid grid-cols-3 gap-1.5 text-[10.5px]">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await openAndroidAppNotificationSettings();
+                          setDiagNotice({ type: res.opened ? 'success' : 'info', text: res.guidance });
+                        }}
+                        className="py-1.5 px-2 rounded-lg bg-black/25 hover:bg-black/35 border border-white/15 text-white"
+                      >
+                        إعدادات الإشعارات
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await openAndroidExactAlarmSettings();
+                          setDiagNotice({ type: res.opened ? 'success' : 'info', text: res.guidance });
+                        }}
+                        className="py-1.5 px-2 rounded-lg bg-black/25 hover:bg-black/35 border border-white/15 text-white"
+                      >
+                        المنبهات الدقيقة
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await openAndroidBatteryOptimizationSettings();
+                          setDiagNotice({ type: res.opened ? 'success' : 'info', text: res.guidance });
+                        }}
+                        className="py-1.5 px-2 rounded-lg bg-black/25 hover:bg-black/35 border border-white/15 text-white"
+                      >
+                        إعدادات البطارية
+                      </button>
+                    </div>
+                  )}
+
+                  {nativeDiag?.lastScheduleError && (
+                    <p className="text-[11px] text-[#FFF4D1] bg-amber-500/20 rounded-xl px-3 py-2 border border-[#E2C27A]/40">
+                      ملاحظة الجدولة: {nativeDiag.lastScheduleError}
+                    </p>
+                  )}
+                  {diagNotice && (
+                    <p
+                      role="alert"
+                      className={`text-[11px] rounded-xl px-3 py-2 border leading-relaxed ${
+                        diagNotice.type === 'success'
+                          ? 'bg-[#66C7A3]/20 text-[#E7FFF5] border-[#66C7A3]/45'
+                          : diagNotice.type === 'error'
+                          ? 'bg-rose-500/25 text-rose-50 border-rose-300/45'
+                          : 'bg-black/25 text-white/90 border-white/20'
+                      }`}
+                    >
+                      {diagNotice.text}
+                    </p>
+                  )}
+                  <p className="text-[10.5px] leading-relaxed text-white/80 bg-black/15 rounded-xl px-3 py-2 border border-white/10">
+                    تنويه مهم عن صوت الأذان الكامل: تشغيل مقطع أذان طويل في الخلفية أو والشاشة مقفلة يخضع لقيود النظام والبطارية؛ لذلك يُرسل تنبيه صامت النظام (بدون نغمة متداخلة) في موعد الصلاة، وعند لمس الإشعار يفتح مشغل الأذان الكامل فوراً.
+                  </p>
+                </section>
+              ) : (
+                <section className="rounded-2xl bg-gradient-to-l from-[#0E3B2B] to-[#14533C] text-white border border-[#E2C27A]/40 p-4 space-y-2.5 shadow-sm">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="text-sm font-semibold text-[#F6DF9F]">
+                          إشعارات شريط الموبايل والخلفية
+                        </h3>
+                        <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-[#E2C27A] text-[#111A16]">
+                          NEW
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-white/85 mt-0.5 leading-relaxed">
+                        لتصلك تنبيهات الأذان و«صلِّ على محمد ﷺ» والاستغفار والنفحات على شريط الإشعارات بصوت واهتزاز حتى لو التطبيق مغلق أو الهاتف مقفل.
+                      </p>
+                    </div>
+                    <span
+                      className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        permission === 'granted' && pushActive
+                          ? 'bg-[#66C7A3] text-[#092118]'
+                          : permission === 'granted'
+                          ? 'bg-[#E2C27A] text-[#1A160B]'
+                          : 'bg-white/20 text-white'
+                      }`}
+                    >
+                      {permission === 'granted' && pushActive
+                        ? 'مفعّل'
                         : permission === 'granted'
-                        ? 'bg-[#E2C27A] text-[#1A160B]'
-                        : 'bg-white/20 text-white'
-                    }`}
-                  >
-                    {permission === 'granted' && pushActive
-                      ? 'مفعّل'
-                      : permission === 'granted'
-                      ? 'جزئي'
-                      : permission === 'denied'
-                      ? 'مرفوض'
-                      : 'غير مفعّل'}
-                  </span>
-                </div>
-                {permission !== 'denied' && permission !== 'unsupported' && onEnableBackgroundPush && (
-                  <button
-                    type="button"
-                    disabled={pushBusy}
-                    onClick={onEnableBackgroundPush}
-                    className="w-full py-2 px-3 rounded-xl bg-[#E2C27A] text-[#111A16] text-xs font-bold hover:bg-[#f0d89d] disabled:opacity-60 transition-colors"
-                  >
-                    {pushBusy
-                      ? 'جاري تفعيل إشعارات الخلفية...'
-                      : permission === 'granted' && pushActive
-                      ? 'تحديث ومزامنة إشعارات شريط الموبايل'
-                      : 'تفعيل إشعارات شريط الموبايل بصوت الآن'}
-                  </button>
-                )}
-                {permission === 'denied' && (
-                  <p className="text-[11px] text-[#F6DF9F] bg-black/20 rounded-xl px-3 py-2 border border-[#E2C27A]/40">
-                    الإشعارات محظورة من إعدادات المتصفح. افتح إعدادات الموقع (أيقونة القفل بجانب الرابط) واسمح بالإشعارات ثم حدّث الصفحة.
+                        ? 'جزئي'
+                        : permission === 'denied'
+                        ? 'مرفوض'
+                        : 'غير مفعّل'}
+                    </span>
+                  </div>
+                  {permission !== 'denied' && permission !== 'unsupported' && onEnableBackgroundPush && (
+                    <button
+                      type="button"
+                      disabled={pushBusy}
+                      onClick={onEnableBackgroundPush}
+                      className="w-full py-2 px-3 rounded-xl bg-[#E2C27A] text-[#111A16] text-xs font-bold hover:bg-[#f0d89d] disabled:opacity-60 transition-colors"
+                    >
+                      {pushBusy
+                        ? 'جاري تفعيل إشعارات الخلفية...'
+                        : permission === 'granted' && pushActive
+                        ? 'تحديث ومزامنة إشعارات شريط الموبايل'
+                        : 'تفعيل إشعارات شريط الموبايل بصوت الآن'}
+                    </button>
+                  )}
+                  {permission === 'denied' && (
+                    <p className="text-[11px] text-[#F6DF9F] bg-black/20 rounded-xl px-3 py-2 border border-[#E2C27A]/40">
+                      الإشعارات محظورة من إعدادات المتصفح. افتح إعدادات الموقع (أيقونة القفل بجانب الرابط) واسمح بالإشعارات ثم حدّث الصفحة.
+                    </p>
+                  )}
+                  {permission === 'unsupported' && (
+                    <p className="text-[11px] text-[#F6DF9F] bg-black/20 rounded-xl px-3 py-2 border border-[#E2C27A]/40">
+                      هذا المتصفح لا يدعم إشعارات الخلفية حالياً. افتح الموقع في Chrome/Edge/Safari (أو أضِفه للشاشة الرئيسية على آيفون iOS 16.4+).
+                    </p>
+                  )}
+                  {swStatus === 'missing' && permission !== 'unsupported' && (
+                    <p className="text-[11px] text-[#F6DF9F] bg-black/20 rounded-xl px-3 py-2 border border-[#E2C27A]/40">
+                      عامل الخلفية (Service Worker) غير نشط حالياً — افتح النسخة المنشورة عبر HTTPS وأعد تحميل الصفحة.
+                    </p>
+                  )}
+                  {serverDiag && (
+                    <p className="text-[10.5px] text-white/85 bg-black/20 rounded-xl px-3 py-1.5 border border-white/10">
+                      حالة ربط الخادم ({serverDiag.storeMode === 'firestore' ? 'Firestore' : 'تخزين الخادم'}):{' '}
+                      <strong>
+                        {serverDiag.registered
+                          ? 'اشتراك جهازك مسجّل ومفعّل'
+                          : serverDiag.storeMode === 'firestore' && !serverDiag.firestoreConnected
+                          ? 'تعذّر الاتصال بـ Firestore حالياً'
+                          : 'اضغط زر التفعيل لإعادة ربط جهازك'}
+                      </strong>
+                    </p>
+                  )}
+                  {pushFeedback && (
+                    <p
+                      role="alert"
+                      className={`text-[11px] rounded-xl px-3 py-2 border leading-relaxed ${
+                        pushFeedback.type === 'success'
+                          ? 'bg-[#66C7A3]/20 text-[#E7FFF5] border-[#66C7A3]/45'
+                          : pushFeedback.type === 'error'
+                          ? 'bg-rose-500/25 text-rose-50 border-rose-300/45'
+                          : 'bg-amber-400/20 text-[#FFF4D1] border-[#E2C27A]/50'
+                      }`}
+                    >
+                      {pushFeedback.text}
+                    </p>
+                  )}
+                  <p className="text-[10.5px] leading-relaxed text-white/80 bg-black/15 rounded-xl px-3 py-2 border border-white/10">
+                    مستخدمو آيفون (Safari): لتفعيل إشعارات الخلفية يجب إضافة الموقع إلى الشاشة الرئيسية أولاً (iOS 16.4 فأحدث). كما أن المتصفحات تتطلب لمسة على الإشعار لفتح فيديو الأذان والصوت الكامل عند قفل الشاشة.
                   </p>
-                )}
-                {permission === 'unsupported' && (
-                  <p className="text-[11px] text-[#F6DF9F] bg-black/20 rounded-xl px-3 py-2 border border-[#E2C27A]/40">
-                    هذا المتصفح لا يدعم إشعارات الخلفية حالياً. افتح الموقع في Chrome/Edge/Safari (أو أضِفه للشاشة الرئيسية على آيفون iOS 16.4+).
-                  </p>
-                )}
-                {swStatus === 'missing' && permission !== 'unsupported' && (
-                  <p className="text-[11px] text-[#F6DF9F] bg-black/20 rounded-xl px-3 py-2 border border-[#E2C27A]/40">
-                    عامل الخلفية (Service Worker) غير نشط حالياً — افتح النسخة المنشورة عبر HTTPS وأعد تحميل الصفحة.
-                  </p>
-                )}
-                {pushFeedback && (
-                  <p
-                    role="alert"
-                    className={`text-[11px] rounded-xl px-3 py-2 border leading-relaxed ${
-                      pushFeedback.type === 'success'
-                        ? 'bg-[#66C7A3]/20 text-[#E7FFF5] border-[#66C7A3]/45'
-                        : pushFeedback.type === 'error'
-                        ? 'bg-rose-500/25 text-rose-50 border-rose-300/45'
-                        : 'bg-amber-400/20 text-[#FFF4D1] border-[#E2C27A]/50'
-                    }`}
-                  >
-                    {pushFeedback.text}
-                  </p>
-                )}
-                <p className="text-[10.5px] leading-relaxed text-white/80 bg-black/15 rounded-xl px-3 py-2 border border-white/10">
-                  مستخدمو آيفون (Safari): لتفعيل إشعارات الخلفية يجب إضافة الموقع إلى الشاشة الرئيسية أولاً (iOS 16.4 فأحدث). كما أن المتصفحات تتطلب لمسة على الإشعار لفتح فيديو الأذان والصوت الكامل عند قفل الشاشة.
-                </p>
-              </section>
+                </section>
+              )}
 
               {/* Master Adhan Auto-Play */}
               <section className="rounded-2xl bg-white dark:bg-[#141E1A] border border-[#181A18]/10 dark:border-white/10 p-4 space-y-3">
@@ -937,14 +1227,19 @@ export function NotificationsPanel({
                       : 'إشعارات الجهاز مفعّلة — اضغط زر التفعيل أعلاه لربط إشعارات الخلفية.'}
                   </p>
                 )}
-                {permission === 'denied' && (
+                {permission === 'denied' && !nativeMode && (
                   <p className="text-[11px] text-amber-700 dark:text-amber-300">
                     تم رفض إشعارات المتصفح من إعدادات الموقع (أيقونة القفل بجانب الرابط). اسمح بالإشعارات ثم حدّث الصفحة.
                   </p>
                 )}
-                {permission === 'unsupported' && (
+                {permission === 'unsupported' && !nativeMode && (
                   <p className="text-[11px] text-amber-700 dark:text-amber-300">
                     هذا المتصفح لا يدعم إشعارات المتصفح حالياً.
+                  </p>
+                )}
+                {nativeMode && (
+                  <p className="text-[11px] text-[#14533C] dark:text-[#66C7A3]">
+                    تعمل إشعارات الأذان ومواقيت الصلاة محلياً على جهازك ({nativeDiag?.pendingPrayerCount ?? 0} تنبيه مجدول حالياً).
                   </p>
                 )}
                 {pushFeedback && (

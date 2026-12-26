@@ -35,7 +35,10 @@ echo "[2/6] Installing Capacitor packages..."
 npm install --no-audit --no-fund --legacy-peer-deps \
   @capacitor/core@^7 \
   @capacitor/android@^7 \
+  @capacitor/app@^7 \
   @capacitor/local-notifications@^7 \
+  @capacitor/push-notifications@^7 \
+  @capacitor/status-bar@^7 \
   @capacitor/splash-screen@^7
 npm install --no-audit --no-fund --legacy-peer-deps -D \
   @capacitor/cli@^7 \

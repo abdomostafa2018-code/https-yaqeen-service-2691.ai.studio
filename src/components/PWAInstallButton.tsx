@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { Download, Smartphone, X } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
+import { isCapacitorNative } from '../lib/androidBridge';
 
 export function PWAInstallButton() {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
-  // Hide when already running as an installed app
-  if (isInstalled) return null;
+  // Hide when running inside Capacitor native app or as an already-installed PWA
+  if (isCapacitorNative() || isInstalled) return null;
 
   const handleClick = () => {
     if (isInstallable) {
