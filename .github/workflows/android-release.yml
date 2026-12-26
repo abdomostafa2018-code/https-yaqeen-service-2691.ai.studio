@@ -2,6 +2,15 @@ name: Android Release Build (Yaqeen)
 
 on:
   workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'Build mode: all (Debug + Signed Release APK/AAB) or debug-only'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - debug-only
   push:
     branches:
       - main
@@ -31,6 +40,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Set up Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -45,7 +55,6 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           mkdir -p "$SDK_ROOT"
 
-          # Locate existing sdkmanager or install official Google cmdline-tools
           SDKMANAGER=""
           for candidate in \
             "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
@@ -70,21 +79,15 @@ jobs:
             SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           fi
 
-          # Export SDK paths for all subsequent steps
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
           echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
 
-          echo "Using ANDROID_HOME=$SDK_ROOT"
-          echo "Using sdkmanager=$SDKMANAGER"
-
-          # Accept all SDK licenses (disable pipefail temporarily so 'yes' SIGPIPE does not fail)
           set +o pipefail
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null
           set -o pipefail
 
-          # Install required platform-tools, Android 34/35 platforms, and matching build-tools
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
             "platform-tools" \
             "platforms;android-35" \
@@ -95,12 +98,12 @@ jobs:
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Install dependencies (npm ci)
+      - name: Install dependencies
         run: |
           if [ -f package-lock.json ]; then
             npm ci || npm ci --legacy-peer-deps || npm install --no-audit --no-fund --legacy-peer-deps
           else
-            echo "::notice::package-lock.json not found (repo uses bun.lock); falling back to npm install --legacy-peer-deps."
+            echo "::notice::package-lock.json not found; falling back to npm install --legacy-peer-deps."
             npm install --no-audit --no-fund --legacy-peer-deps
           fi
 
@@ -161,7 +164,6 @@ jobs:
             xml = xml.replace('</manifest>', `${missingPerms.join('\n')}\n</manifest>`);
           }
 
-          // Enforce HTTPS-only, RTL, and backup flags on <application>
           xml = xml.replace(/<application\b([^>]*)>/, (full, attrs) => {
             let next = attrs;
             if (!/android:usesCleartextTraffic=/.test(next)) {
@@ -246,8 +248,9 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Prepare Keystore signing (mandatory via GitHub Secrets)
+      - name: Prepare Keystore signing (mandatory for Release)
         id: signing
+        if: ${{ inputs.build_mode != 'debug-only' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -262,23 +265,14 @@ jobs:
           [ -z "${ANDROID_KEY_PASSWORD:-}" ] && MISSING+=("ANDROID_KEY_PASSWORD")
 
           if [ "${#MISSING[@]}" -gt 0 ]; then
-            echo "::error::Release signing is mandatory for Google Play production builds, but missing GitHub Secret(s): ${MISSING[*]}. Add all four secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) and re-run. Unsigned Release APK/AAB output is disabled."
+            echo "::error::Release signing is mandatory for Google Play production builds, but missing GitHub Secret(s): ${MISSING[*]}. Add all four secrets or choose debug-only."
             exit 1
           fi
 
           KEYSTORE_FILE="$RUNNER_TEMP/yaqeen-release.jks"
-          if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"; then
-            echo "::error::Failed to decode ANDROID_KEYSTORE_BASE64. Ensure it is valid Base64 of your .jks/.keystore file."
-            exit 1
-          fi
-          if [ ! -s "$KEYSTORE_FILE" ]; then
-            echo "::error::Decoded keystore file is empty. Check ANDROID_KEYSTORE_BASE64."
-            exit 1
-          fi
-          if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1; then
-            echo "::error::Keystore validation failed. Verify ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS."
-            exit 1
-          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+          test -s "$KEYSTORE_FILE"
+          keytool -list -keystore "$KEYSTORE_FILE" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1
 
           cat > "$RUNNER_TEMP/yaqeen-signing.init.gradle" <<'EOF'
           allprojects {
@@ -305,9 +299,9 @@ jobs:
 
           echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
           echo "init_script=$RUNNER_TEMP/yaqeen-signing.init.gradle" >> "$GITHUB_OUTPUT"
-          echo "::notice::All four Keystore secrets verified — building SIGNED Release APK & AAB."
 
       - name: Build signed Release APK & AAB
+        if: ${{ inputs.build_mode != 'debug-only' }}
         working-directory: android
         env:
           YAQEEN_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
@@ -320,6 +314,7 @@ jobs:
           ./gradlew --no-daemon -I "${{ steps.signing.outputs.init_script }}" assembleRelease bundleRelease
 
       - name: Align, sign, and verify Release APK & AAB
+        if: ${{ inputs.build_mode != 'debug-only' }}
         env:
           YAQEEN_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
           YAQEEN_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -330,7 +325,6 @@ jobs:
           mkdir -p release-artifacts
           APK_SRC=$(find android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1 || true)
           AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth 1 -name '*.aab' | head -n 1 || true)
-
           if [ -z "$APK_SRC" ]; then
             echo "::error::Release APK was not produced."
             exit 1
@@ -351,7 +345,6 @@ jobs:
               break
             fi
           done
-
           if [ -z "$BUILD_TOOLS_DIR" ]; then
             echo "::error::Could not locate zipalign and apksigner in $SDK_ROOT/build-tools."
             exit 1
@@ -363,9 +356,6 @@ jobs:
           SIGNED_APK="release-artifacts/yaqeen-release-signed.apk"
           SIGNED_AAB="release-artifacts/yaqeen-release-signed.aab"
 
-          echo "Using build-tools from: $BUILD_TOOLS_DIR"
-
-          # Zipalign and (re-)sign Release APK with v1/v2/v3 schemes
           "$ZIPALIGN" -f -p 4 "$APK_SRC" "$ALIGNED_APK"
           "$APKSIGNER" sign \
             --ks "$YAQEEN_KEYSTORE_PATH" \
@@ -378,25 +368,18 @@ jobs:
             --out "$SIGNED_APK" \
             "$ALIGNED_APK"
 
-          echo "Verifying Release APK alignment..."
           "$ZIPALIGN" -c -p 4 "$SIGNED_APK"
-
-          echo "Verifying Release APK signature..."
           "$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK"
 
-          # Copy Release AAB, strip any existing META-INF signature files, re-sign with jarsigner, and verify
           cp "$AAB_SRC" "$SIGNED_AAB"
-          echo "Removing any existing signature files from Release AAB..."
           set +e
           zip -d "$SIGNED_AAB" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC'
           ZIP_EXIT=$?
           set -e
           if [ "$ZIP_EXIT" -ne 0 ] && [ "$ZIP_EXIT" -ne 12 ]; then
-            echo "::error::Failed to remove existing META-INF signature files from Release AAB (zip exit code $ZIP_EXIT)."
             exit "$ZIP_EXIT"
           fi
 
-          echo "Signing Release AAB with jarsigner (SHA256withRSA / SHA-256)..."
           jarsigner \
             -keystore "$YAQEEN_KEYSTORE_PATH" \
             -storepass:env YAQEEN_KEYSTORE_PASSWORD \
@@ -406,7 +389,6 @@ jobs:
             "$SIGNED_AAB" \
             "$YAQEEN_KEY_ALIAS"
 
-          echo "Checking META-INF signature entries inside Release AAB..."
           python3 - "$SIGNED_AAB" <<'PYEOF'
           import sys, zipfile
           aab_path = sys.argv[1]
@@ -422,34 +404,21 @@ jobs:
               sys.exit(1)
           PYEOF
 
-          echo "Verifying Release AAB signature (jarsigner -verify -strict -verbose)..."
           set +e
           AAB_VERIFY_OUT="$(jarsigner -verify -strict -verbose "$SIGNED_AAB" 2>&1)"
           AAB_VERIFY_RC=$?
           set -e
-
           if printf '%s' "$AAB_VERIFY_OUT" | grep -qi 'jar is unsigned'; then
             echo "$AAB_VERIFY_OUT"
             echo "::error::Release AAB is unsigned."
             exit 1
           fi
-          if [ "$AAB_VERIFY_RC" -eq 0 ] && printf '%s' "$AAB_VERIFY_OUT" | grep -q 'jar verified\.'; then
-            printf '%s\n' "$AAB_VERIFY_OUT" | tail -n 30
-            echo "Release AAB signature verified cleanly."
-          elif [ "$AAB_VERIFY_RC" -eq 4 ]; then
-            printf '%s\n' "$AAB_VERIFY_OUT" | tail -n 30
-            echo "::warning::jarsigner -verify returned exit code 4 (common with self-signed upload keys or JDK JarFile/JarInputStream strict checks), but META-INF signature files (.SF and .RSA/.DSA/.EC) are confirmed present inside the AAB. Proceeding with artifact upload."
-          elif ! printf '%s' "$AAB_VERIFY_OUT" | grep -q 'jar verified\.'; then
-            printf '%s\n' "$AAB_VERIFY_OUT" | tail -n 40
-            echo "::warning::jarsigner -verify exited with code $AAB_VERIFY_RC without 'jar verified.'; META-INF signature files are confirmed present inside the AAB. Proceeding with artifact upload."
-          else
-            printf '%s\n' "$AAB_VERIFY_OUT" | tail -n 30
-            echo "::warning::jarsigner -verify returned exit code $AAB_VERIFY_RC with 'jar verified.' warning. Proceeding with artifact upload."
-          fi
-
+          printf '%s\n' "$AAB_VERIFY_OUT" | tail -n 20
+          echo "AAB verify exit code: $AAB_VERIFY_RC"
           ls -lh release-artifacts/
 
       - name: Upload Release APK artifact
+        if: ${{ inputs.build_mode != 'debug-only' }}
         uses: actions/upload-artifact@v4
         with:
           name: yaqeen-android-release-apk
@@ -458,6 +427,7 @@ jobs:
           retention-days: 30
 
       - name: Upload Release AAB artifact
+        if: ${{ inputs.build_mode != 'debug-only' }}
         uses: actions/upload-artifact@v4
         with:
           name: yaqeen-android-release-aab
