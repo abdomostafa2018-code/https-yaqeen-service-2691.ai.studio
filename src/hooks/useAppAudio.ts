@@ -167,12 +167,10 @@ export function useAppAudio({
   const adhanAudioRef = useRef<HTMLAudioElement | null>(null);
   const speechAudioRef = useRef<HTMLAudioElement | null>(null);
   const speechTimeoutRef = useRef<number | null>(null);
-
   const ayahQueueRef = useRef<AyahQueueState | null>(null);
   const surahPlaybackRef = useRef<SurahPlaybackState | null>(null);
   const activeQuranBlobRef = useRef<string | null>(null);
   const repeatAyahRef = useRef<boolean>(false);
-
   const radioStreamIdxRef = useRef<number>(0);
   const tawasheehAttemptRef = useRef<TawasheehAttemptState | null>(null);
   const tawasheehBlobUrlRef = useRef<string | null>(null);
@@ -203,7 +201,6 @@ export function useAppAudio({
   const [tawasheehDuration, setTawasheehDuration] = useState(0);
   const [tawasheehLoop, setTawasheehLoop] = useState(false);
   const [tawasheehOfflineMap, setTawasheehOfflineMap] = useState<Record<string, boolean>>({});
-
   const [adhanBannerTitle, setAdhanBannerTitle] = useState<string | null>(null);
 
   useEffect(() => {
@@ -285,24 +282,19 @@ export function useAppAudio({
       if (!queue || !audio) return;
       const ayah = queue.ayahs[index];
       if (!ayah) return;
-
       const ayahNumber = ayah.numberInSurah ?? ayah.number ?? index + 1;
       const folder = useFallback
         ? queue.reciter.everyAyahFallbackFolder || queue.reciter.everyAyahFolder
         : queue.reciter.everyAyahFolder;
       if (!folder) return;
-
       queue.currentIndex = index;
       queue.usedFallback = useFallback;
       queue.usedProxy = useProxy;
-
       const url = buildAyahAudioUrl(folder, queue.surahNumber, ayahNumber, useProxy);
       surahPlaybackRef.current = null;
       revokeObjectUrlSafe(activeQuranBlobRef);
-
       stopAllAppAudio('global-audio');
       stopAllPlayersExcept('quran');
-
       setAudioError(null);
       setIsAudioLoading(true);
       setCurrentTrack({
@@ -315,7 +307,6 @@ export function useAppAudio({
         url,
         mode: 'ayah',
       });
-
       audio.preload = 'auto';
       audio.src = url;
       audio
@@ -346,11 +337,9 @@ export function useAppAudio({
       ayahQueueRef.current = null;
       stopAllAppAudio('global-audio');
       stopAllPlayersExcept('quran');
-
       const rawUrl = buildSurahAudioUrl(reciter, surahNumber);
       const paddedSurah = String(resolveRealSurahNumber(surahNumber)).padStart(3, '0');
       const isObada = reciter.id === 'muhammad-obada' || rawUrl.includes('mohammed-abada');
-
       const candidates: string[] = [];
       if (isObada) {
         const mirror1 = `https://ia601403.us.archive.org/24/items/mohammed-abada/${paddedSurah}.mp3`;
@@ -359,7 +348,6 @@ export function useAppAudio({
       } else {
         candidates.push(rawUrl, toAudioProxyUrl(rawUrl));
       }
-
       const playbackState = { rawUrl, candidates, idx: 0 };
       surahPlaybackRef.current = playbackState;
       setAudioError(null);
@@ -377,9 +365,7 @@ export function useAppAudio({
       });
       const audio = audioRef.current;
       if (!audio) return;
-
       revokeObjectUrlSafe(activeQuranBlobRef);
-
       const tryCandidate = (startIdx: number) => {
         if (surahPlaybackRef.current !== playbackState) return;
         if (startIdx >= playbackState.candidates.length) {
@@ -403,11 +389,8 @@ export function useAppAudio({
             tryCandidate(startIdx + 1);
           });
       };
-
       if (!navigator.onLine) {
-        const legacyUrl = isObada
-          ? `https://archive.org/download/mohammed-abada/${paddedSurah}.mp3`
-          : null;
+        const legacyUrl = isObada ? `https://archive.org/download/mohammed-abada/${paddedSurah}.mp3` : null;
         void (async () => {
           const blobUrl =
             (await getCachedAudioObjectUrl('yaqeen-offline-quran-v1', rawUrl)) ||
@@ -438,7 +421,6 @@ export function useAppAudio({
         })();
         return;
       }
-
       tryCandidate(0);
     },
     [stopAllPlayersExcept]
@@ -593,11 +575,9 @@ export function useAppAudio({
       setTawasheehCurrentTime(0);
       setTawasheehDuration(track.durationSec || 0);
       revokeObjectUrlSafe(tawasheehBlobUrlRef);
-
       const onlineCandidates = [track.url, toAudioProxyUrl(track.url)];
       const attempt = { trackId: track.id, candidates: onlineCandidates, idx: 0 };
       tawasheehAttemptRef.current = attempt;
-
       const playCandidate = (startIdx: number) => {
         if (tawasheehAttemptRef.current !== attempt) return;
         if (startIdx >= attempt.candidates.length) {
@@ -622,7 +602,6 @@ export function useAppAudio({
             playCandidate(startIdx + 1);
           });
       };
-
       const isSavedOffline = Boolean(tawasheehOfflineMap[track.id]);
       if (isSavedOffline || !navigator.onLine) {
         void (async () => {
@@ -661,7 +640,6 @@ export function useAppAudio({
         })();
         return;
       }
-
       playCandidate(0);
     },
     [stopAllPlayersExcept, tawasheehOfflineMap]
