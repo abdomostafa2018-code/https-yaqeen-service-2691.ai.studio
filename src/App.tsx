@@ -85,6 +85,7 @@ import {
 } from './data/adhanVoices';
 import { COMPREHENSIVE_DUAS, HADITH_LIST } from './data/hadithDuasData';
 import { ADHKAR_MORNING } from './data/adhkarData';
+import { formatTrackDuration } from './data/tawasheehData';
 import type { WidgetMode } from './components/WidgetAndInfoViews';
 import { HomeView } from './components/HomeView';
 import { NotificationsPanel } from './components/NotificationsPanel';
@@ -145,7 +146,6 @@ const UpcomingOccasionsView = lazy(() => import('./components/UpcomingOccasionsV
 const SunnahLibraryView = lazy(() => import('./components/SunnahLibraryView').then((m) => ({ default: m.SunnahLibraryView })));
 const ContactView = lazy(() => import('./components/ContactView').then((m) => ({ default: m.ContactView })));
 const TawasheehView = lazy(() => import('./components/TawasheehView').then((m) => ({ default: m.TawasheehView })));
-import { formatTrackDuration } from './data/tawasheehData';
 
 const DEFAULT_NOTIF_SETTINGS: NotificationSettings = {
   masterEnabled: true,
@@ -1212,7 +1212,7 @@ export default function App() {
         if (cancelled) return;
         if (sub) {
           setPushActive(true);
-          void syncPushSubscription(notifSettings, selectedCity, methodId, false).then((r) => {
+          void syncPushSubscription(notifSettingsRef.current, selectedCity, methodId, false).then((r) => {
             if (!cancelled && !r.ok) setPushActive(false);
           });
         } else {
@@ -1225,18 +1225,18 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [notifSettings, selectedCity, methodId, notifPermission]);
+  }, [selectedCity, methodId, notifPermission]);
 
   useEffect(() => {
     if (!isCapacitorNative()) return;
     const runSchedule = () => {
       void ensureYaqeenAndroidChannels().then(() =>
-        scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId)
+        scheduleAndroidPrayerNotifications(notifSettingsRef.current, selectedCity, methodId)
       );
     };
     runSchedule();
     return registerNativeResumeListener(runSchedule);
-  }, [notifSettings, selectedCity, methodId, dateKey]);
+  }, [selectedCity, methodId, dateKey]);
 
   useEffect(() => {
     try {
@@ -1270,6 +1270,7 @@ export default function App() {
       actions?: { action: string; title: string }[];
     }
   ) => {
+    const liveSettings = notifSettingsRef.current;
     const inferredKind: NonNullable<ActiveToast['kind']> = extra?.kind
       ? extra.kind
       : extra?.playAdhan
@@ -1292,7 +1293,7 @@ export default function App() {
       body,
       timestamp: Date.now(),
       kind: inferredKind,
-      voiceId: (extra?.voiceId as NotificationSettings['adhanVoiceId'] | undefined) ?? notifSettings.adhanVoiceId,
+      voiceId: (extra?.voiceId as NotificationSettings['adhanVoiceId'] | undefined) ?? liveSettings.adhanVoiceId,
       label: extra?.label ?? title,
       isFajr: Boolean(extra?.isFajr),
     };
@@ -1309,7 +1310,7 @@ export default function App() {
     setUnreadNotifs((c) => c + 1);
 
     const speakReminderMale = (kind: NonNullable<ActiveToast['kind']>, spokenTitle: string, surah?: number, ayah?: number) => {
-      const vol = notifSettings.adhanVolume;
+      const vol = liveSettings.adhanVolume;
       if (kind === 'salawat') {
         const idx = Math.floor(Date.now() / 1000) % SALAWAT_AUDIO_URLS.length;
         playMaleNotificationVoice({
@@ -1346,9 +1347,9 @@ export default function App() {
       playMaleNotificationVoice({ volume: vol, spokenFallbackText: spokenTitle });
     };
 
-    if (notifSettings.soundEnabled && !skipChime) {
+    if (liveSettings.soundEnabled && !skipChime) {
       unlockAudioEngine();
-      playGentleChime(notifSettings.adhanVolume);
+      playGentleChime(liveSettings.adhanVolume);
       if (!extra?.playAdhan && title.trim()) {
         window.setTimeout(() => {
           speakReminderMale(inferredKind, title, extra?.surah, extra?.ayah);
@@ -1374,7 +1375,7 @@ export default function App() {
         badge: '/pwa-192x192.png?v=2',
         tag: uniqueTag,
         renotify: true,
-        silent: !notifSettings.soundEnabled,
+        silent: !liveSettings.soundEnabled,
         requireInteraction: Boolean(extra?.requireInteraction),
         vibrate: extra?.requireInteraction ? [450, 200, 450, 200, 600, 200, 450] : [180, 90, 180],
         ...(extra?.playAdhan ? { image: '/pwa-512x512.png?v=2' } : {}),
@@ -1393,7 +1394,7 @@ export default function App() {
         lang: 'ar',
         icon: '/pwa-192x192.png?v=2',
         tag: uniqueTag,
-        silent: !notifSettings.soundEnabled,
+        silent: !liveSettings.soundEnabled,
         data: notifOptions.data,
       };
       const showFallbackNotification = () => {
