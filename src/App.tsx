@@ -28,7 +28,6 @@ import {
 import type {
   ActiveToast,
   AppRoute,
-  AudioTrackState,
   CalculationMethodId,
   CalendarSubTab,
   CardMakerPreset,
@@ -41,8 +40,6 @@ import type {
   PrayerGuideSubTab,
   PrayerKey,
   PrayerLogStatus,
-  QuranAyah,
-  RadioStation,
   ReciterInfo,
   SadaqahEntry,
 } from './types';
@@ -57,11 +54,8 @@ import {
 } from './utils/prayerTimes';
 import { getDateKey, isFastingDayTomorrow } from './utils/hijriCalendar';
 import {
-  buildAyahAudioUrl,
-  buildSurahAudioUrl,
   fetchAllReciters,
   RECITERS,
-  resolveRealSurahNumber,
   toArabicIndic,
 } from './data/quranData';
 import {
@@ -69,10 +63,8 @@ import {
   unlockAudioEngine,
 } from './utils/sound';
 import {
-  getCachedAudioObjectUrl,
   playMaleNotificationVoice,
   stopAllAppAudio,
-  toAudioProxyUrl,
   YA_STOP_AUDIO_EVENT,
 } from './utils/audioSpeech';
 import {
@@ -126,6 +118,7 @@ import {
   scheduleAndroidPrayerNotifications,
   sendNativeDiagnosticNotification,
 } from './lib/androidBridge';
+import { useAppAudio } from './hooks/useAppAudio';
 
 const PrayerGuideView = lazy(() => import('./components/PrayerGuideView').then((m) => ({ default: m.PrayerGuideView })));
 const MushafAudioView = lazy(() => import('./components/MushafAudioView').then((m) => ({ default: m.MushafAudioView })));
@@ -152,16 +145,7 @@ const UpcomingOccasionsView = lazy(() => import('./components/UpcomingOccasionsV
 const SunnahLibraryView = lazy(() => import('./components/SunnahLibraryView').then((m) => ({ default: m.SunnahLibraryView })));
 const ContactView = lazy(() => import('./components/ContactView').then((m) => ({ default: m.ContactView })));
 const TawasheehView = lazy(() => import('./components/TawasheehView').then((m) => ({ default: m.TawasheehView })));
-import {
-  formatTrackDuration,
-  TAWASHEEH_TRACKS,
-  type TawasheehTrack,
-} from './data/tawasheehData';
-import {
-  getOfflineTawasheehBlobUrl,
-  listOfflineTawasheeh,
-  type OfflineTrackMeta,
-} from './utils/tawasheehOffline';
+import { formatTrackDuration } from './data/tawasheehData';
 
 const DEFAULT_NOTIF_SETTINGS: NotificationSettings = {
   masterEnabled: true,
@@ -256,7 +240,6 @@ function formatSec(sec: number): string {
 }
 
 export default function App() {
-  // Navigation state (auto-open unified Sadaqah Jariyah page when launched via ?sadaqah= share link)
   const [route, setRoute] = useState<AppRoute>(() => {
     try {
       const params = new URLSearchParams(window.location.search);
@@ -308,22 +291,7 @@ export default function App() {
     phase: 'adhan' | 'dua';
     playAdhan: boolean;
   } | null>(null);
-  const speechAudioRef = useRef<HTMLAudioElement | null>(null);
-  // Independent Tawasheeh & Ibtihalat persistent player state
-  const [tawasheehTrack, setTawasheehTrack] = useState<TawasheehTrack | null>(null);
-  const [tawasheehQueue, setTawasheehQueue] = useState<TawasheehTrack[]>(TAWASHEEH_TRACKS);
-  const [tawasheehPlaying, setTawasheehPlaying] = useState(false);
-  const [tawasheehLoading, setTawasheehLoading] = useState(false);
-  const [tawasheehError, setTawasheehError] = useState<string | null>(null);
-  const [tawasheehCurrentTime, setTawasheehCurrentTime] = useState(0);
-  const [tawasheehDuration, setTawasheehDuration] = useState(0);
-  const [tawasheehLoop, setTawasheehLoop] = useState(false);
-  const [tawasheehOfflineMap, setTawasheehOfflineMap] = useState<Record<string, OfflineTrackMeta>>({});
-  const tawasheehAudioRef = useRef<HTMLAudioElement | null>(null);
-  const tawasheehBlobUrlRef = useRef<string | null>(null);
-  const tawasheehAttemptRef = useRef<{ trackId: string; candidates: string[]; idx: number } | null>(null);
-  const tawasheehLoopRef = useRef(false);
-  tawasheehLoopRef.current = tawasheehLoop;
+
   const [floatingWidgetEnabled, setFloatingWidgetEnabled] = useState<boolean>(() => {
     try {
       return localStorage.getItem('yaqeen_floating_widget_enabled') === '1';
@@ -335,7 +303,6 @@ export default function App() {
   const [floatingWidgetTab, setFloatingWidgetTab] = useState<WidgetMode>('ayah');
   const [floatingWidgetIdx, setFloatingWidgetIdx] = useState(0);
 
-  // Auto-rotate floating widget every 12 seconds across all 5 widget modes
   useEffect(() => {
     if (!floatingWidgetEnabled) return;
     const cycle: WidgetMode[] = ['ayah', 'dua', 'hadith', 'adhkar', 'adhan'];
@@ -345,6 +312,7 @@ export default function App() {
     }, 12000);
     return () => window.clearInterval(id);
   }, [floatingWidgetEnabled]);
+
   const [clickedNewBadges, setClickedNewBadges] = useState<Set<string>>(() => {
     try {
       const raw = localStorage.getItem('yaqeen_clicked_new_badges');
@@ -391,14 +359,167 @@ export default function App() {
   };
   const [wirdBannerDismissed, setWirdBannerDismissed] = useState(false);
 
-  // Listen for Case A Google Maps demo-key quota exceeded events
+  const [notifOpen, setNotifOpen] = useState(false);
+  const [notifSettings, setNotifSettings] = useState<NotificationSettings>(() => ({
+    ...DEFAULT_NOTIF_SETTINGS,
+    ...loadLS<Partial<NotificationSettings>>('yaqeen_notif_settings', {}),
+  }));
+  const notifSettingsRef = useRef<NotificationSettings>(notifSettings);
+  notifSettingsRef.current = notifSettings;
+
+  const [allReciters, setAllReciters] = useState<ReciterInfo[]>([
+    SHEIKH_MUHAMMAD_OBADA_RECITER,
+    ...RECITERS,
+  ]);
+  const [recitersLoading, setRecitersLoading] = useState(false);
+  const [recitersError, setRecitersError] = useState<string | null>(null);
+  const [selectedReciterId, setSelectedReciterId] = useState<string>(() =>
+    loadLS<string>('yaqeen_selected_reciter_id', RECITERS[0].id)
+  );
+
+  const selectedReciter = useMemo(
+    () => allReciters.find((r) => r.id === selectedReciterId) ?? RECITERS[0],
+    [allReciters, selectedReciterId]
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('yaqeen_selected_reciter_id', JSON.stringify(selectedReciterId));
+    } catch {
+      // ignore
+    }
+  }, [selectedReciterId]);
+
+  const loadFullReciters = async (forceRefresh = false) => {
+    setRecitersLoading(true);
+    setRecitersError(null);
+    try {
+      const result = await fetchAllReciters(forceRefresh);
+      const withoutDup = result.reciters.filter((r) => r.id !== SHEIKH_MUHAMMAD_OBADA_RECITER.id);
+      setAllReciters([SHEIKH_MUHAMMAD_OBADA_RECITER, ...withoutDup]);
+    } catch {
+      setRecitersError('تعذّر تحميل باقي القراء الآن (يظهر حالياً القراء المعتمدون مع الشيخ محمد عبادة).');
+    } finally {
+      setRecitersLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadFullReciters(false);
+  }, []);
+
+  const [notifHistory, setNotifHistory] = useState<ActiveToast[]>(() =>
+    loadLS<ActiveToast[]>('yaqeen_notif_history_v1', [])
+  );
+  const [unreadNotifs, setUnreadNotifs] = useState(0);
+  const [notifBarOpen, setNotifBarOpen] = useState(false);
+  const [notifPromptDismissed, setNotifPromptDismissed] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('yaqeen_notif_prompt_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() => {
+    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+    return Notification.permission;
+  });
+  const [pushActive, setPushActive] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [swStatus, setSwStatus] = useState<'checking' | SwDiagnosticStatus>('checking');
+  const [pushFeedback, setPushFeedback] = useState<{
+    type: 'success' | 'error' | 'warning';
+    text: string;
+  } | null>(null);
+
+  const audio = useAppAudio({
+    notifSettingsRef,
+    selectedReciterId,
+    onSelectReciterId: setSelectedReciterId,
+    onPostAdhanDua: () => {
+      if (notifSettingsRef.current.postAdhanDuaEnabled) {
+        const entry: ActiveToast = {
+          id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          title: 'دعاء ما بعد الأذان',
+          body: 'اللهم رب هذه الدعوة التامة والصلاة القائمة، آتِ محمداً الوسيلة والفضيلة، وابعثه مقاماً محموداً الذي وعدته.',
+          timestamp: Date.now(),
+          kind: 'general',
+        };
+        setNotifHistory((prev) => {
+          const next = [entry, ...prev].slice(0, 20);
+          try {
+            localStorage.setItem('yaqeen_notif_history_v1', JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+        setUnreadNotifs((c) => c + 1);
+      }
+    },
+  });
+
+  const {
+    audioRef,
+    radioAudioRef,
+    tawasheehAudioRef,
+    adhanAudioRef,
+    speechAudioRef,
+    currentTrack,
+    isAudioPlaying,
+    isAudioLoading,
+    audioCurrentTime,
+    setAudioCurrentTime,
+    audioDuration,
+    audioError,
+    globalVolume,
+    setGlobalVolume,
+    repeatAyah,
+    setRepeatAyah,
+    radioStation,
+    radioStatus,
+    radioErrorMsg,
+    radioVolume,
+    setRadioVolume,
+    radioMuted,
+    setRadioMuted,
+    tawasheehTrack,
+    tawasheehPlaying,
+    tawasheehLoading,
+    tawasheehError,
+    tawasheehCurrentTime,
+    tawasheehDuration,
+    tawasheehLoop,
+    setTawasheehLoop,
+    tawasheehOfflineMap,
+    adhanBannerTitle,
+    hasAnyActivePlayer,
+    stopAllPlayersExcept,
+    stopAdhanAudio,
+    playAdhanAudio,
+    handlePlayTrack,
+    handlePlayAyahQueue,
+    handleStepAyah,
+    handleToggleAudioPlay,
+    handleSeekAudio,
+    handleCloseAudioTrack,
+    handleToggleRadioStation,
+    handleRetryRadioStation,
+    stopRadioPlayback,
+    refreshTawasheehOffline,
+    handlePlayTawasheeh,
+    handleToggleTawasheehPlay,
+    handleStepTawasheeh,
+    handleSeekTawasheeh,
+    handleCloseTawasheeh,
+  } = audio;
+
   useEffect(() => {
     const onQuota = () => setGmpQuotaExceeded(true);
     window.addEventListener('gmp-quota-exceeded', onQuota);
     return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
   }, []);
 
-  // Open full-screen Adhan/Dua video or play spoken alert when launched via SW click or ?speak=1
   const triggerSpokenNotification = (
     payload: {
       label: string;
@@ -415,18 +536,7 @@ export default function App() {
       ...DEFAULT_NOTIF_SETTINGS,
       ...loadLS<Partial<NotificationSettings>>('yaqeen_notif_settings', {}),
     };
-    if (audioRef.current && !audioRef.current.paused) {
-      audioRef.current.pause();
-      setIsAudioPlaying(false);
-    }
-    if (radioAudioRef.current && !radioAudioRef.current.paused) {
-      radioAudioRef.current.pause();
-      setRadioStatus('idle');
-    }
-    if (tawasheehAudioRef.current && !tawasheehAudioRef.current.paused) {
-      tawasheehAudioRef.current.pause();
-      setTawasheehPlaying(false);
-    }
+    stopAllPlayersExcept(payload.playAdhan ? 'adhan' : 'none');
     if (speechAudioRef.current) {
       try {
         speechAudioRef.current.pause();
@@ -460,22 +570,20 @@ export default function App() {
         Boolean(navigator.userActivation?.hasBeenActive));
 
     if (!hasUserActivation) {
-      // Browser will likely block autoplay on a cold launch without user gesture — show direct button
       setPendingSpeech(payload);
       return;
     }
 
     if (matchedVoice?.url && payload.prayer) {
-      const audio = new Audio(matchedVoice.url);
-      audio.volume = Math.max(0.1, Math.min(1, liveSettings.adhanVolume));
-      speechAudioRef.current = audio;
-      audio
+      const audioEl = new Audio(matchedVoice.url);
+      audioEl.volume = Math.max(0.1, Math.min(1, liveSettings.adhanVolume));
+      speechAudioRef.current = audioEl;
+      audioEl
         .play()
         .then(() => {
           setPendingSpeech(null);
         })
         .catch(() => {
-          // Autoplay blocked (e.g., NotAllowedError) — expose a clear manual play button
           setPendingSpeech(payload);
         });
       return;
@@ -522,10 +630,7 @@ export default function App() {
         localStorage.setItem(LAST_NID_KEY, nid);
         const existing = readHandledNids().filter((id) => id !== nid);
         existing.push(nid);
-        localStorage.setItem(
-          HANDLED_NIDS_KEY,
-          JSON.stringify(existing.slice(-MAX_HANDLED_NIDS))
-        );
+        localStorage.setItem(HANDLED_NIDS_KEY, JSON.stringify(existing.slice(-MAX_HANDLED_NIDS)));
       } catch {
         // ignore
       }
@@ -539,7 +644,6 @@ export default function App() {
       const hasAnySpeechParam = Boolean(playParam || speakParam || nidParam);
 
       if (hasAnySpeechParam) {
-        // Strict rule: never auto-play audio on normal open, refresh, or already-handled/missing nid
         const shouldTrigger =
           Boolean(playParam || speakParam) && Boolean(nidParam) && !hasHandledNid(nidParam);
 
@@ -566,9 +670,7 @@ export default function App() {
             ? 'أذان الصلاة'
             : 'تذكير صوتي من يقين';
           const resolvedVoice =
-            vParam && ADHAN_VOICES.some((v) => v.id === vParam)
-              ? vParam
-              : liveSettings.adhanVoiceId;
+            vParam && ADHAN_VOICES.some((v) => v.id === vParam) ? vParam : liveSettings.adhanVoiceId;
 
           triggerSpokenNotification(
             {
@@ -584,7 +686,6 @@ export default function App() {
           );
         }
 
-        // Always strip notification params immediately so refreshing never replays
         params.delete('nid');
         params.delete('playAdhan');
         params.delete('speak');
@@ -614,7 +715,6 @@ export default function App() {
             : typeof msg.nid === 'string'
             ? msg.nid.trim()
             : '';
-        // Block duplicate / queued replay of the same notification id
         if (nid) {
           if (hasHandledNid(nid)) return;
           markNidHandled(nid);
@@ -632,9 +732,7 @@ export default function App() {
           prayerKey === 'asr' ||
           prayerKey === 'maghrib' ||
           prayerKey === 'isha';
-        const fallbackLabel = isPrayerKey
-          ? `أذان ${PRAYER_LABELS[prayerKey]}`
-          : 'تذكير صوتي من يقين';
+        const fallbackLabel = isPrayerKey ? `أذان ${PRAYER_LABELS[prayerKey]}` : 'تذكير صوتي من يقين';
 
         triggerSpokenNotification(
           {
@@ -654,7 +752,6 @@ export default function App() {
           if (hasHandledNid(nid)) return;
           markNidHandled(nid);
         }
-        // Backward compatibility with already-shown older Adhan notifications
         triggerSpokenNotification(
           {
             label: msg.label || 'أذان الصلاة',
@@ -676,7 +773,6 @@ export default function App() {
           if (hasHandledNid(nid)) return;
           markNidHandled(nid);
         }
-        // Do not chime over silent speech notifications
         if (!msg.data?.isSpeech) {
           unlockAudioEngine();
           if (liveSettings.soundEnabled) playGentleChime(liveSettings.adhanVolume);
@@ -732,11 +828,8 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Unlock Web Audio engine on first user gesture so Tasbeeh/Adhan/Rain/Chimes work immediately
   useEffect(() => {
-    const unlock = () => {
-      unlockAudioEngine();
-    };
+    const unlock = () => unlockAudioEngine();
     window.addEventListener('pointerdown', unlock, { passive: true });
     window.addEventListener('keydown', unlock, { passive: true });
     return () => {
@@ -753,7 +846,6 @@ export default function App() {
     }
   }, [floatingWidgetEnabled]);
 
-  // Dynamically sync canonical URL and og:url for public search engine indexing
   useEffect(() => {
     try {
       const pageUrl = `${window.location.origin}${window.location.pathname}`;
@@ -777,8 +869,6 @@ export default function App() {
     }
   }, []);
 
-  // Show lightweight update notice for returning users when a newer version or Service Worker is ready.
-  // First-time visitors store APP_VERSION silently so no update banner appears on initial install.
   useEffect(() => {
     try {
       const seenVersion = localStorage.getItem(SEEN_VERSION_LS_KEY);
@@ -803,19 +893,14 @@ export default function App() {
       // ignore
     }
 
-    const onUpdateAvailable = () => {
-      setUpdateBannerOpen(true);
-    };
+    const onUpdateAvailable = () => setUpdateBannerOpen(true);
     window.addEventListener('yaqeen-update-available', onUpdateAvailable);
 
-    // Show "What's New" modal once per new APP_VERSION (tracked via `whatsNewVersion` in localStorage)
     let whatsNewTimer: number | undefined;
     try {
       const seenWhatsNew = localStorage.getItem(WHATS_NEW_VERSION_LS_KEY);
       if (seenWhatsNew !== APP_VERSION) {
-        whatsNewTimer = window.setTimeout(() => {
-          setWhatsNewOpen(true);
-        }, 900);
+        whatsNewTimer = window.setTimeout(() => setWhatsNewOpen(true), 900);
       }
     } catch {
       // ignore
@@ -906,13 +991,9 @@ export default function App() {
     };
   }, []);
 
-  // Theme state (synced with .dark class on <html>)
   const [isDark, setIsDark] = useState<boolean>(() => {
     try {
-      const saved = localStorage.getItem('yaqeen_theme');
-      if (saved === 'dark') return true;
-      if (saved === 'light') return false;
-      return false;
+      return localStorage.getItem('yaqeen_theme') === 'dark';
     } catch {
       return false;
     }
@@ -927,14 +1008,12 @@ export default function App() {
     }
   }, [isDark]);
 
-  // Live clock (ticks every second for countdown accuracy)
   const [now, setNow] = useState<Date>(() => new Date());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
-  // Offline Prayer Settings
   const [selectedCity, setSelectedCity] = useState<CityInfo>(() =>
     loadLS<CityInfo>('yaqeen_city', CITIES[0])
   );
@@ -962,26 +1041,14 @@ export default function App() {
     const cityTz = resolveCityTimezone(selectedCity);
     const noon = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0, 0);
     const offsetHours = getCityTimezoneOffsetHours(noon, cityTz, selectedCity.timezoneOffset);
-    return calculatePrayerTimes(
-      noon,
-      selectedCity.lat,
-      selectedCity.lng,
-      methodId,
-      offsetHours
-    );
+    return calculatePrayerTimes(noon, selectedCity.lat, selectedCity.lng, methodId, offsetHours);
   }, [dateKey, selectedCity, methodId]);
 
   const tomorrowTimes = useMemo(() => {
     const t = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 0, 0, 0);
     const cityTz = resolveCityTimezone(selectedCity);
     const offsetHours = getCityTimezoneOffsetHours(t, cityTz, selectedCity.timezoneOffset);
-    return calculatePrayerTimes(
-      t,
-      selectedCity.lat,
-      selectedCity.lng,
-      methodId,
-      offsetHours
-    );
+    return calculatePrayerTimes(t, selectedCity.lat, selectedCity.lng, methodId, offsetHours);
   }, [dateKey, selectedCity, methodId]);
 
   const nextPrayer = useMemo(
@@ -989,7 +1056,6 @@ export default function App() {
     [now, todayTimes, tomorrowTimes]
   );
 
-  // Habits State (persisted locally — medications start EMPTY so users add their own!)
   const [sadaqahEntries, setSadaqahEntries] = useState<SadaqahEntry[]>(() =>
     loadLS<SadaqahEntry[]>('yaqeen_sadaqah', [])
   );
@@ -1045,28 +1111,6 @@ export default function App() {
   const fridayChecklist = fridayStore.week === weekStamp ? fridayStore.checks : {};
   const waterCups = waterByDate[dateKey] ?? 0;
 
-  // Notification settings & panel
-  const [notifOpen, setNotifOpen] = useState(false);
-  const [notifSettings, setNotifSettings] = useState<NotificationSettings>(() => ({
-    ...DEFAULT_NOTIF_SETTINGS,
-    ...loadLS<Partial<NotificationSettings>>('yaqeen_notif_settings', {}),
-  }));
-  const [notifPermission, setNotifPermission] = useState<NotificationPermission | 'unsupported'>(() => {
-    if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
-    return Notification.permission;
-  });
-  const [notifHistory, setNotifHistory] = useState<ActiveToast[]>(() =>
-    loadLS<ActiveToast[]>('yaqeen_notif_history_v1', [])
-  );
-  const [unreadNotifs, setUnreadNotifs] = useState(0);
-  const [notifBarOpen, setNotifBarOpen] = useState(false);
-  const [notifPromptDismissed, setNotifPromptDismissed] = useState<boolean>(() => {
-    try {
-      return sessionStorage.getItem('yaqeen_notif_prompt_dismissed') === '1';
-    } catch {
-      return false;
-    }
-  });
   const firedRef = useRef<Set<string>>(
     new Set(
       (() => {
@@ -1088,24 +1132,10 @@ export default function App() {
       firedRef.current = new Set(trimmed);
       localStorage.setItem('yaqeen_fired_alerts_v1', JSON.stringify(trimmed));
     } catch {
-      // ignore quota
+      // ignore
     }
   };
-  const adhanAudioRef = useRef<HTMLAudioElement | null>(null);
-  const adhanAttemptRef = useRef<{ voiceId: NotificationSettings['adhanVoiceId']; label: string; idx: number } | null>(null);
-  const adhanBlobRef = useRef<string | null>(null);
-  const activeQuranBlobRef = useRef<string | null>(null);
-  const surahPlaybackRef = useRef<{ rawUrl: string; candidates: string[]; idx: number } | null>(null);
-  const [adhanBannerTitle, setAdhanBannerTitle] = useState<string | null>(null);
-  const [pushActive, setPushActive] = useState(false);
-  const [pushBusy, setPushBusy] = useState(false);
-  const [swStatus, setSwStatus] = useState<'checking' | SwDiagnosticStatus>('checking');
-  const [pushFeedback, setPushFeedback] = useState<{
-    type: 'success' | 'error' | 'warning';
-    text: string;
-  } | null>(null);
 
-  // Keep Notification.permission (Web) or Capacitor native permissions in sync
   useEffect(() => {
     if (isCapacitorNative()) {
       const syncNative = () => {
@@ -1119,14 +1149,11 @@ export default function App() {
               ? 'unsupported'
               : 'default'
           );
-          if (perms.local === 'granted') {
-            setPushActive(true);
-          }
+          if (perms.local === 'granted') setPushActive(true);
         });
       };
       syncNative();
-      const removeResume = registerNativeResumeListener(syncNative);
-      return () => removeResume();
+      return registerNativeResumeListener(syncNative);
     }
     if (typeof window === 'undefined' || !('Notification' in window)) {
       setNotifPermission('unsupported');
@@ -1135,9 +1162,7 @@ export default function App() {
     const syncPerm = () => {
       const current = Notification.permission;
       setNotifPermission(current);
-      if (current === 'denied') {
-        setPushActive(false);
-      }
+      if (current === 'denied') setPushActive(false);
     };
     window.addEventListener('focus', syncPerm);
     document.addEventListener('visibilitychange', syncPerm);
@@ -1158,12 +1183,10 @@ export default function App() {
     };
   }, []);
 
-  // Configure native StatusBar / NavigationBar with Yaqeen green brand colors
   useEffect(() => {
     void configureNativeStatusBar(isDark);
   }, [isDark]);
 
-  // Check Service Worker status & keep Web Push subscription synced ONLY outside Capacitor native mode
   useEffect(() => {
     if (isCapacitorNative()) {
       setSwStatus('ready');
@@ -1190,9 +1213,7 @@ export default function App() {
         if (sub) {
           setPushActive(true);
           void syncPushSubscription(notifSettings, selectedCity, methodId, false).then((r) => {
-            if (!cancelled && !r.ok) {
-              setPushActive(false);
-            }
+            if (!cancelled && !r.ok) setPushActive(false);
           });
         } else {
           setPushActive(false);
@@ -1206,7 +1227,6 @@ export default function App() {
     };
   }, [notifSettings, selectedCity, methodId, notifPermission]);
 
-  // Native Capacitor: ensure channels exist and schedule prayer & pre-Adhan alerts on open, settings/city/method change, new day, and app resume
   useEffect(() => {
     if (!isCapacitorNative()) return;
     const runSchedule = () => {
@@ -1215,8 +1235,7 @@ export default function App() {
       );
     };
     runSchedule();
-    const removeResume = registerNativeResumeListener(runSchedule);
-    return () => removeResume();
+    return registerNativeResumeListener(runSchedule);
   }, [notifSettings, selectedCity, methodId, dateKey]);
 
   useEffect(() => {
@@ -1231,82 +1250,7 @@ export default function App() {
     if (adhanAudioRef.current) {
       adhanAudioRef.current.volume = notifSettings.adhanVolume;
     }
-  }, [notifSettings]);
-
-  const stopAdhanAudio = () => {
-    if (adhanAudioRef.current) {
-      adhanAudioRef.current.pause();
-      adhanAudioRef.current.currentTime = 0;
-    }
-    adhanAttemptRef.current = null;
-    setAdhanBannerTitle(null);
-  };
-
-  const buildAdhanCandidates = (voiceId: NotificationSettings['adhanVoiceId']) => {
-    const voice = ADHAN_VOICES.find((v) => v.id === voiceId) ?? ADHAN_VOICES[0];
-    const out: string[] = [];
-    for (const u of [voice.url, ...(voice.fallbackUrls ?? [])]) {
-      if (!u) continue;
-      if (!out.includes(u)) out.push(u);
-      const proxied = toAudioProxyUrl(u);
-      if (!out.includes(proxied)) out.push(proxied);
-    }
-    return { voice, candidates: out };
-  };
-
-  const tryPlayNextRealAdhanUrl = () => {
-    const attempt = adhanAttemptRef.current;
-    const audio = adhanAudioRef.current;
-    if (!attempt || !audio) return false;
-    const { candidates } = buildAdhanCandidates(attempt.voiceId);
-    const nextIdx = attempt.idx + 1;
-    if (nextIdx >= candidates.length) {
-      setAdhanBannerTitle(null);
-      adhanAttemptRef.current = null;
-      return false;
-    }
-    attempt.idx = nextIdx;
-    audio.src = candidates[nextIdx];
-    audio.volume = notifSettings.adhanVolume;
-    audio.load();
-    audio.play().catch(() => {
-      tryPlayNextRealAdhanUrl();
-    });
-    return true;
-  };
-
-  const playAdhanByVoice = (voiceId: NotificationSettings['adhanVoiceId'], label: string) => {
-    unlockAudioEngine();
-    stopAdhanAudio();
-    const { voice, candidates } = buildAdhanCandidates(voiceId);
-    const audio = adhanAudioRef.current;
-    if (!audio) return;
-    adhanAttemptRef.current = { voiceId, label, idx: 0 };
-    setAdhanBannerTitle(`${label} · ${voice.title}`);
-    void getCachedAudioObjectUrl('yaqeen-adhan-audio-v2', voice.url).then((blobUrl) => {
-      if (adhanBlobRef.current) {
-        try {
-          URL.revokeObjectURL(adhanBlobRef.current);
-        } catch {
-          // ignore
-        }
-        adhanBlobRef.current = null;
-      }
-      if (blobUrl) {
-        // Start idx at -1 so if cached blob fails, fallback tries candidates[0] (fresh direct URL) first
-        if (adhanAttemptRef.current) adhanAttemptRef.current.idx = -1;
-        adhanBlobRef.current = blobUrl;
-        audio.src = blobUrl;
-      } else {
-        audio.src = candidates[0];
-      }
-      audio.volume = notifSettings.adhanVolume;
-      audio.load();
-      audio.play().catch(() => {
-        tryPlayNextRealAdhanUrl();
-      });
-    });
-  };
+  }, [notifSettings, adhanAudioRef]);
 
   const pushAlert = (
     title: string,
@@ -1353,13 +1297,12 @@ export default function App() {
       isFajr: Boolean(extra?.isFajr),
     };
 
-    // Record silently in notification history (no in-app floating toast boxes — OS notification bar ONLY)
     setNotifHistory((prev) => {
       const next = [newEntry, ...prev].slice(0, 20);
       try {
         localStorage.setItem('yaqeen_notif_history_v1', JSON.stringify(next));
       } catch {
-        // ignore quota
+        // ignore
       }
       return next;
     });
@@ -1369,14 +1312,20 @@ export default function App() {
       const vol = notifSettings.adhanVolume;
       if (kind === 'salawat') {
         const idx = Math.floor(Date.now() / 1000) % SALAWAT_AUDIO_URLS.length;
-        const rotated = [...SALAWAT_AUDIO_URLS.slice(idx), ...SALAWAT_AUDIO_URLS.slice(0, idx)];
-        playMaleNotificationVoice({ volume: vol, audioUrls: rotated, spokenFallbackText: spokenTitle });
+        playMaleNotificationVoice({
+          volume: vol,
+          audioUrls: [...SALAWAT_AUDIO_URLS.slice(idx), ...SALAWAT_AUDIO_URLS.slice(0, idx)],
+          spokenFallbackText: spokenTitle,
+        });
         return;
       }
       if (kind === 'istighfar') {
         const idx = Math.floor(Date.now() / 1000) % ISTIGHFAR_AUDIO_URLS.length;
-        const rotated = [...ISTIGHFAR_AUDIO_URLS.slice(idx), ...ISTIGHFAR_AUDIO_URLS.slice(0, idx)];
-        playMaleNotificationVoice({ volume: vol, audioUrls: rotated, spokenFallbackText: spokenTitle });
+        playMaleNotificationVoice({
+          volume: vol,
+          audioUrls: [...ISTIGHFAR_AUDIO_URLS.slice(idx), ...ISTIGHFAR_AUDIO_URLS.slice(0, idx)],
+          spokenFallbackText: spokenTitle,
+        });
         return;
       }
       if (kind === 'nafaha') {
@@ -1410,9 +1359,7 @@ export default function App() {
     if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
       const uniqueTag =
         extra?.tag ||
-        (extra?.playAdhan
-          ? `yaqeen-adhan-${Date.now()}`
-          : `yaqeen-${title}-${Date.now()}`);
+        (extra?.playAdhan ? `yaqeen-adhan-${Date.now()}` : `yaqeen-${title}-${Date.now()}`);
       const notifOptions: NotificationOptions & {
         vibrate?: number[];
         renotify?: boolean;
@@ -1429,9 +1376,7 @@ export default function App() {
         renotify: true,
         silent: !notifSettings.soundEnabled,
         requireInteraction: Boolean(extra?.requireInteraction),
-        vibrate: extra?.requireInteraction
-          ? [450, 200, 450, 200, 600, 200, 450]
-          : [180, 90, 180],
+        vibrate: extra?.requireInteraction ? [450, 200, 450, 200, 600, 200, 450] : [180, 90, 180],
         ...(extra?.playAdhan ? { image: '/pwa-512x512.png?v=2' } : {}),
         data: {
           url: extra?.url || '/',
@@ -1453,10 +1398,9 @@ export default function App() {
       };
       const showFallbackNotification = () => {
         try {
-          // Strip actions/image/vibrate because new Notification() throws TypeError on SW-only fields
           new Notification(title, minimalOptions);
         } catch {
-          // Android Chrome forbids new Notification() — rely on ServiceWorkerRegistration.showNotification
+          // ignore
         }
       };
       const showViaReg = (reg: ServiceWorkerRegistration) =>
@@ -1469,9 +1413,7 @@ export default function App() {
         const timeout = new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 3500));
         Promise.race([navigator.serviceWorker.ready.catch(() => null), timeout])
           .then((reg) => {
-            if (reg && typeof reg.showNotification === 'function') {
-              return showViaReg(reg);
-            }
+            if (reg && typeof reg.showNotification === 'function') return showViaReg(reg);
             return navigator.serviceWorker
               .getRegistration()
               .then((existing) =>
@@ -1506,8 +1448,10 @@ export default function App() {
         if (perms.local === 'denied') {
           setNotifPermission('denied');
           setPushActive(false);
-          const msg = 'تم رفض إذن الإشعارات من إعدادات الهاتف. افتح إعدادات التطبيق واسمح بالإشعارات.';
-          setPushFeedback({ type: 'error', text: msg });
+          setPushFeedback({
+            type: 'error',
+            text: 'تم رفض إذن الإشعارات من إعدادات الهاتف. افتح إعدادات التطبيق واسمح بالإشعارات.',
+          });
           return false;
         }
         setNotifPermission('default');
@@ -1546,8 +1490,7 @@ export default function App() {
         return false;
       }
       if (perm !== 'granted') {
-        const msg =
-          'لم تكتمل الموافقة على إذن الإشعارات. اضغط الزر مجدداً واختر «سماح / Allow».';
+        const msg = 'لم تكتمل الموافقة على إذن الإشعارات بعد. اضغط الزر مجدداً واختر «سماح / Allow».';
         setPushFeedback({ type: 'warning', text: msg });
         pushAlert('مطلوب السماح بالإشعارات', msg, true);
         return false;
@@ -1574,9 +1517,7 @@ export default function App() {
       return false;
     } catch (err) {
       const msg =
-        err instanceof Error
-          ? `فشل تفعيل الإشعارات: ${err.message}`
-          : 'حدث خطأ غير متوقع أثناء تفعيل الإشعارات.';
+        err instanceof Error ? `فشل تفعيل الإشعارات: ${err.message}` : 'حدث خطأ غير متوقع أثناء تفعيل الإشعارات.';
       setPushActive(false);
       setPushFeedback({ type: 'error', text: msg });
       return false;
@@ -1625,9 +1566,7 @@ export default function App() {
     let isPushActiveNow = pushActive;
 
     if (currentPerm === 'default') {
-      currentPerm = await Notification.requestPermission().catch(
-        () => 'default' as NotificationPermission
-      );
+      currentPerm = await Notification.requestPermission().catch(() => 'default' as NotificationPermission);
       setNotifPermission(currentPerm);
     }
 
@@ -1650,9 +1589,7 @@ export default function App() {
       } else {
         setPushFeedback({
           type: 'warning',
-          text:
-            res.errorMessage ||
-            'إشعارات الخلفية غير مرتبطة حالياً — تم إرسال تجربة محلية عبر المتصفح.',
+          text: res.errorMessage || 'إشعارات الخلفية غير مرتبطة حالياً — تم إرسال تجربة محلية عبر المتصفح.',
         });
       }
     }
@@ -1742,7 +1679,6 @@ export default function App() {
     });
   };
 
-  // Real-time reminder scheduler (runs every 20s)
   useEffect(() => {
     if (!notifSettings.masterEnabled) return;
 
@@ -1769,7 +1705,6 @@ export default function App() {
       const minsNow = current.getHours() * 60 + current.getMinutes();
       const nowMs = current.getTime();
 
-      // 1. Prayer time alerts & optional auto-Adhan video (with 5-min catch-up window on reopen/throttle)
       const prayerKeys = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'] as const;
       prayerKeys.forEach((pk) => {
         if (!notifSettings.prayersEnabled[pk]) return;
@@ -1777,7 +1712,6 @@ export default function App() {
         const targetMs = prayerMs - notifSettings.prayerLeadMinutes * 60 * 1000;
         const diffTargetMs = nowMs - targetMs;
 
-        // Dedicated 10-minute pre-Adhan reminder alert (2-min catch-up window, skipped once Adhan arrives)
         if ((notifSettings.tenMinReminderEnabled ?? true) && notifSettings.prayerLeadMinutes !== 10) {
           const tenTargetMs = prayerMs - 10 * 60 * 1000;
           const diffTenMs = nowMs - tenTargetMs;
@@ -1799,9 +1733,7 @@ export default function App() {
           const isExactAdhan = notifSettings.prayerLeadMinutes === 0;
           const shouldPlayAdhan = isExactAdhan && notifSettings.adhanAutoPlay;
           const chosenVoice =
-            pk === 'fajr' && notifSettings.adhanUseSpecialFajr
-              ? 'fajr-alafasy'
-              : notifSettings.adhanVoiceId;
+            pk === 'fajr' && notifSettings.adhanUseSpecialFajr ? 'fajr-alafasy' : notifSettings.adhanVoiceId;
           const adhanUrl = `/?playAdhan=${pk}&voice=${chosenVoice}&isFajr=${pk === 'fajr' ? '1' : '0'}`;
           const msg = isExactAdhan
             ? `حان الآن موعد أذان ${PRAYER_LABELS[pk]} — اضغط لتشغيل فيديو الأذان والدعاء`
@@ -1826,14 +1758,7 @@ export default function App() {
             });
             if (shouldPlayAdhan) {
               stopAllAppAudio('adhan');
-              if (audioRef.current && !audioRef.current.paused) {
-                audioRef.current.pause();
-                setIsAudioPlaying(false);
-              }
-              if (radioAudioRef.current && !radioAudioRef.current.paused) {
-                radioAudioRef.current.pause();
-                setRadioStatus('idle');
-              }
+              stopAllPlayersExcept('adhan');
               setAdhanVideo({
                 open: true,
                 label: `أذان ${PRAYER_LABELS[pk]}`,
@@ -1846,7 +1771,6 @@ export default function App() {
         }
       });
 
-      // 1b. Periodic Salawat 'ala Muhammad reminder (timestamp-backed so throttled timers never skip it)
       if (
         notifSettings.salawatEnabled &&
         current.getHours() >= notifSettings.salawatStartHour &&
@@ -1854,7 +1778,6 @@ export default function App() {
         notifSettings.salawatIntervalMinutes > 0
       ) {
         const lastSalawatKey = 'yaqeen_last_salawat_ts';
-        const nowMs = current.getTime();
         const intervalMs = notifSettings.salawatIntervalMinutes * 60 * 1000;
         let lastSalawat = Number(localStorage.getItem(lastSalawatKey) || '0');
         if (!lastSalawat) {
@@ -1864,13 +1787,13 @@ export default function App() {
         if (nowMs - lastSalawat >= intervalMs || minsNow % notifSettings.salawatIntervalMinutes === 0) {
           if (nowMs - lastSalawat >= Math.min(intervalMs, 55 * 1000)) {
             localStorage.setItem(lastSalawatKey, String(nowMs));
-            const phraseIdx = Math.floor(minsNow / Math.max(1, notifSettings.salawatIntervalMinutes)) % SALAWAT_PHRASES.length;
+            const phraseIdx =
+              Math.floor(minsNow / Math.max(1, notifSettings.salawatIntervalMinutes)) % SALAWAT_PHRASES.length;
             fireOnce(`salawat-${hhmm}`, 'صلِّ على محمد ﷺ', SALAWAT_PHRASES[phraseIdx], false, { kind: 'salawat' });
           }
         }
       }
 
-      // 1c. Periodic Istighfar & Tasbih reminder (timestamp-backed)
       if (
         notifSettings.istighfarEnabled &&
         current.getHours() >= 7 &&
@@ -1878,7 +1801,6 @@ export default function App() {
         notifSettings.istighfarIntervalMinutes > 0
       ) {
         const lastIstKey = 'yaqeen_last_istighfar_ts';
-        const nowMs = current.getTime();
         const intervalMs = notifSettings.istighfarIntervalMinutes * 60 * 1000;
         let lastIst = Number(localStorage.getItem(lastIstKey) || '0');
         if (!lastIst) {
@@ -1890,15 +1812,15 @@ export default function App() {
             localStorage.setItem(lastIstKey, String(nowMs));
             const phraseIdx =
               Math.floor(minsNow / Math.max(1, notifSettings.istighfarIntervalMinutes)) % ISTIGHFAR_PHRASES.length;
-            fireOnce(`istighfar-${hhmm}`, 'ذكر واستغفار وتسبيح', ISTIGHFAR_PHRASES[phraseIdx], false, { kind: 'istighfar' });
+            fireOnce(`istighfar-${hhmm}`, 'ذكر واستغفار وتسبيح', ISTIGHFAR_PHRASES[phraseIdx], false, {
+              kind: 'istighfar',
+            });
           }
         }
       }
 
-      // 1c-2. Periodic Quranic Nafahat reminder (every 5 hours by default)
       if (notifSettings.nafahatEnabled && notifSettings.nafahatIntervalHours > 0) {
         const lastNafKey = 'yaqeen_last_nafaha_ts';
-        const nowMs = current.getTime();
         const intervalMs = notifSettings.nafahatIntervalHours * 60 * 60 * 1000;
         let lastNaf = Number(localStorage.getItem(lastNafKey) || '0');
         if (!lastNaf) {
@@ -1918,22 +1840,15 @@ export default function App() {
         }
       }
 
-      // 1d. Morning / Evening Adhkar & Quran Wird reminders
       if (notifSettings.morningAdhkarEnabled && hhmm === notifSettings.morningAdhkarTime) {
         fireOnce('adhkar-morning', 'أذكار الصباح', 'حصّن يومك الآن بقراءة أذكار الصباح والسكينة.');
       }
       if (notifSettings.eveningAdhkarEnabled) {
         const [eh, em] = (notifSettings.eveningAdhkarTime || '17:30').split(':').map(Number);
-        const configuredMin =
-          Number.isFinite(eh) && Number.isFinite(em) ? eh * 60 + em : 17 * 60 + 30;
+        const configuredMin = Number.isFinite(eh) && Number.isFinite(em) ? eh * 60 + em : 17 * 60 + 30;
         const maghribMin = todayTimes.maghrib.getHours() * 60 + todayTimes.maghrib.getMinutes();
         const effectiveEveningMin = Math.max(configuredMin, maghribMin);
-        // Never fire evening adhkar before Maghrib; if configured earlier, wait until Maghrib
-        if (
-          nowMs >= todayTimes.maghrib.getTime() &&
-          minsNow >= effectiveEveningMin &&
-          minsNow <= effectiveEveningMin + 4
-        ) {
+        if (nowMs >= todayTimes.maghrib.getTime() && minsNow >= effectiveEveningMin && minsNow <= effectiveEveningMin + 4) {
           const eveningKey = `${dKey}-adhkar-evening`;
           if (!firedRef.current.has(eveningKey)) {
             persistFiredKey(eveningKey);
@@ -1950,12 +1865,10 @@ export default function App() {
         fireOnce('qiyam-night', 'قيام الليل والوتر', 'ركعتان في جوف الليل ودعوة صادقة قبل الفجر.');
       }
 
-      // 2. Sadaqah reminder
       if (notifSettings.sadaqahEnabled && hhmm === notifSettings.sadaqahTime) {
         fireOnce('sadaqah', 'تذكير الصدقة اليومية', 'تصدّق اليوم ولو بالقليل، فالصدقة تطفئ الخطيئة وتبارك في الرزق.');
       }
 
-      // 3. Water reminder
       if (
         notifSettings.waterEnabled &&
         current.getMinutes() === 0 &&
@@ -1966,7 +1879,6 @@ export default function App() {
         fireOnce(`water-${hh}`, 'تذكير شرب الماء', 'حان وقت شرب كوب من الماء للحفاظ على نشاطك وصحتك.');
       }
 
-      // 4. Medications (strictly user-entered)
       if (notifSettings.medicationsEnabled) {
         medications.forEach((med) => {
           if (!med.enabled) return;
@@ -1980,7 +1892,6 @@ export default function App() {
         });
       }
 
-      // 5. Custom habits
       if (notifSettings.customHabitsEnabled) {
         customHabits.forEach((h) => {
           if (h.reminderEnabled && h.reminderTime === hhmm) {
@@ -1989,7 +1900,6 @@ export default function App() {
         });
       }
 
-      // 6. Friday reminders
       if (notifSettings.fridayEnabled && current.getDay() === 5) {
         if (hhmm === notifSettings.fridayKahfTime) {
           fireOnce('friday-kahf', 'يوم الجمعة المبارك', 'لا تنسَ قراءة سورة الكهف، نور ما بين الجمعتين.');
@@ -1999,19 +1909,16 @@ export default function App() {
         }
       }
 
-      // 7. Fasting tomorrow reminder
       if (notifSettings.fastingEnabled && hhmm === notifSettings.fastingReminderTime) {
         const fastLabel = isFastingDayTomorrow(current, hijriOffset);
         if (fastLabel) {
-          fireOnce('fasting', `تذكير بصيام غداً`, `غداً بمشيئة الله: ${fastLabel}. لا تنسَ النية والسحور.`);
+          fireOnce('fasting', 'تذكير بصيام غداً', `غداً بمشيئة الله: ${fastLabel}. لا تنسَ النية والسحور.`);
         }
       }
     };
 
     const onResume = () => {
-      if (document.visibilityState === 'visible') {
-        checkReminders();
-      }
+      if (document.visibilityState === 'visible') checkReminders();
     };
     const initialTimeout = window.setTimeout(checkReminders, 1500);
     const id = window.setInterval(checkReminders, 20000);
@@ -2025,672 +1932,20 @@ export default function App() {
       window.removeEventListener('pageshow', checkReminders);
       document.removeEventListener('visibilitychange', onResume);
     };
-  }, [notifSettings, todayTimes, medications, customHabits, hijriOffset]);
-
-  // Full Reciters Catalog (Sheikh Muhammad Obada + 32 curated + 200+ loaded live from mp3quran.net API v3)
-  const [allReciters, setAllReciters] = useState<ReciterInfo[]>([
-    SHEIKH_MUHAMMAD_OBADA_RECITER,
-    ...RECITERS,
-  ]);
-  const [recitersLoading, setRecitersLoading] = useState(false);
-  const [recitersError, setRecitersError] = useState<string | null>(null);
-  const [selectedReciterId, setSelectedReciterId] = useState<string>(() =>
-    loadLS<string>('yaqeen_selected_reciter_id', RECITERS[0].id)
-  );
-
-  const selectedReciter = useMemo(
-    () => allReciters.find((r) => r.id === selectedReciterId) ?? RECITERS[0],
-    [allReciters, selectedReciterId]
-  );
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('yaqeen_selected_reciter_id', JSON.stringify(selectedReciterId));
-    } catch {
-      // ignore
-    }
-  }, [selectedReciterId]);
-
-  const loadFullReciters = async (forceRefresh = false) => {
-    setRecitersLoading(true);
-    setRecitersError(null);
-    try {
-      const result = await fetchAllReciters(forceRefresh);
-      const withoutDup = result.reciters.filter((r) => r.id !== SHEIKH_MUHAMMAD_OBADA_RECITER.id);
-      setAllReciters([SHEIKH_MUHAMMAD_OBADA_RECITER, ...withoutDup]);
-    } catch {
-      setRecitersError('تعذّر تحميل باقي القراء الآن (يظهر حالياً القراء المعتمدون مع الشيخ محمد عبادة).');
-    } finally {
-      setRecitersLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    loadFullReciters(false);
-  }, []);
-
-  // Persistent Global Audio Recitation Player (Full Surah + Verse-by-Verse Queue)
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const [currentTrack, setCurrentTrack] = useState<AudioTrackState | null>(null);
-  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
-  const [isAudioLoading, setIsAudioLoading] = useState(false);
-  const [audioCurrentTime, setAudioCurrentTime] = useState(0);
-  const [audioDuration, setAudioDuration] = useState(0);
-  const [audioError, setAudioError] = useState<string | null>(null);
-  const [globalVolume, setGlobalVolume] = useState<number>(0.9);
-  const [repeatAyah, setRepeatAyah] = useState(false);
-  const repeatAyahRef = useRef(false);
-  repeatAyahRef.current = repeatAyah;
-
-  useEffect(() => {
-    if (audioRef.current) {
-      audioRef.current.volume = globalVolume;
-    }
-  }, [globalVolume]);
-
-  // Persistent Hoisted Quran Radio Player (keeps playing across scroll and Back navigation!)
-  const radioAudioRef = useRef<HTMLAudioElement | null>(null);
-  const radioStreamIdxRef = useRef(0);
-  const [radioStation, setRadioStation] = useState<RadioStation | null>(null);
-  const [radioStatus, setRadioStatus] = useState<'idle' | 'loading' | 'playing' | 'error'>('idle');
-  const [radioErrorMsg, setRadioErrorMsg] = useState<string | null>(null);
-  const [radioVolume, setRadioVolume] = useState<number>(0.85);
-  const [radioMuted, setRadioMuted] = useState(false);
-
-  useEffect(() => {
-    if (radioAudioRef.current) {
-      radioAudioRef.current.volume = radioMuted ? 0 : radioVolume;
-    }
-  }, [radioVolume, radioMuted]);
-
-  const stopRadioPlayback = () => {
-    if (radioAudioRef.current) {
-      radioAudioRef.current.pause();
-      radioAudioRef.current.removeAttribute('src');
-      radioAudioRef.current.load();
-    }
-    setRadioStation(null);
-    setRadioStatus('idle');
-    setRadioErrorMsg(null);
-  };
-
-  const startRadioStream = (station: RadioStation, streamIdx = 0) => {
-    const audio = radioAudioRef.current;
-    if (!audio) return;
-    stopAllAppAudio('global-audio');
-    // Pause Quran reciter track so both don't overlap
-    if (audioRef.current && !audioRef.current.paused) {
-      audioRef.current.pause();
-      setIsAudioPlaying(false);
-    }
-    radioStreamIdxRef.current = streamIdx;
-    setRadioStation(station);
-    setRadioStatus('loading');
-    setRadioErrorMsg(null);
-    const url = station.streams[streamIdx] ?? station.streams[0];
-    audio.src = url;
-    audio.volume = radioMuted ? 0 : radioVolume;
-    audio.load();
-    audio.play().catch((err) => {
-      if (err?.name === 'AbortError') return;
-      if (streamIdx + 1 < station.streams.length) {
-        startRadioStream(station, streamIdx + 1);
-      } else {
-        setRadioStatus('error');
-        setRadioErrorMsg('تعذّر الاتصال بالبث المباشر الآن — تأكد من الإنترنت أو اضغط إعادة المحاولة.');
-      }
-    });
-  };
-
-  const handleToggleRadioStation = (station: RadioStation) => {
-    unlockAudioEngine();
-    if (radioStation?.id === station.id) {
-      if (radioStatus === 'playing' || radioStatus === 'loading') {
-        radioAudioRef.current?.pause();
-        setRadioStatus('idle');
-      } else {
-        startRadioStream(station, radioStreamIdxRef.current);
-      }
-      return;
-    }
-    startRadioStream(station, 0);
-  };
-
-  const handleRetryRadioStation = (station: RadioStation) => {
-    startRadioStream(station, 0);
-  };
-
-  const ayahQueueRef = useRef<{
-    reciter: ReciterInfo;
-    surahNumber: number;
-    surahName: string;
-    ayahs: QuranAyah[];
-    currentIndex: number;
-    usedFallback: boolean;
-    usedProxy: boolean;
-  } | null>(null);
-
-  const playAyahAtIndex = (index: number, useFallback = false, useProxy = false) => {
-    const queue = ayahQueueRef.current;
-    const audio = audioRef.current;
-    if (!queue || !audio) return;
-    if (index < 0 || index >= queue.ayahs.length) {
-      setIsAudioPlaying(false);
-      return;
-    }
-
-    const ayah = queue.ayahs[index];
-    const rawUrl = buildAyahAudioUrl(queue.reciter, queue.surahNumber, ayah.numberInSurah, useFallback);
-    if (!rawUrl) {
-      setIsAudioPlaying(false);
-      setAudioError('هذا القارئ يدعم بث السور كاملة فقط — اختر قارئاً يدعم تلاوة الآيات.');
-      return;
-    }
-    const url = useProxy ? toAudioProxyUrl(rawUrl) : rawUrl;
-
-    queue.currentIndex = index;
-    queue.usedFallback = useFallback;
-    queue.usedProxy = useProxy;
-    surahPlaybackRef.current = null;
-    setAudioError(null);
-    setAudioCurrentTime(0);
-    setAudioDuration(0);
-    setCurrentTrack({
-      reciterId: queue.reciter.id,
-      reciterName: queue.reciter.name,
-      surahNumber: queue.surahNumber,
-      realSurahNumber: resolveRealSurahNumber(queue.surahNumber),
-      surahName: queue.surahName,
-      url: rawUrl,
-      mode: 'ayah',
-      ayahNumber: ayah.numberInSurah,
-      ayahText: ayah.text,
-    });
-
-    audio.src = url;
-    audio.load();
-    audio
-      .play()
-      .then(() => setIsAudioPlaying(true))
-      .catch((err) => {
-        if (err?.name === 'AbortError') return;
-        if (!useProxy) {
-          playAyahAtIndex(index, useFallback, true);
-          return;
-        }
-        if (!useFallback && queue.reciter.everyAyahFallbackFolder) {
-          playAyahAtIndex(index, true, false);
-          return;
-        }
-        setIsAudioPlaying(false);
-        setAudioError('تعذّر تشغيل صوت الآية الآن (تأكد من الاتصال بالإنترنت للبث الصوتي).');
-      });
-  };
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    const onTime = () => setAudioCurrentTime(audio.currentTime || 0);
-    const onMeta = () => setAudioDuration(audio.duration || 0);
-    const onEnd = () => {
-      const queue = ayahQueueRef.current;
-      if (queue) {
-        if (repeatAyahRef.current) {
-          playAyahAtIndex(queue.currentIndex, queue.usedFallback, queue.usedProxy);
-          return;
-        }
-        if (queue.currentIndex + 1 < queue.ayahs.length) {
-          playAyahAtIndex(queue.currentIndex + 1, false, false);
-          return;
-        }
-      }
-      setIsAudioPlaying(false);
-    };
-    const onErr = () => {
-      const queue = ayahQueueRef.current;
-      if (queue) {
-        if (!queue.usedProxy) {
-          playAyahAtIndex(queue.currentIndex, queue.usedFallback, true);
-          return;
-        }
-        if (!queue.usedFallback && queue.reciter.everyAyahFallbackFolder) {
-          playAyahAtIndex(queue.currentIndex, true, false);
-          return;
-        }
-      }
-      const surahState = surahPlaybackRef.current;
-      if (surahState && surahState.idx + 1 < surahState.candidates.length) {
-        const tryNext = (nextIdx: number) => {
-          if (surahPlaybackRef.current !== surahState) return;
-          if (nextIdx >= surahState.candidates.length) {
-            setIsAudioPlaying(false);
-            setIsAudioLoading(false);
-            setAudioError('تعذّر تشغيل التلاوة الآن — تأكد من الاتصال بالإنترنت أو اختر سورة محفوظة بدون نت.');
-            return;
-          }
-          surahState.idx = nextIdx;
-          audio.preload = 'auto';
-          audio.src = surahState.candidates[nextIdx];
-          audio
-            .play()
-            .then(() => {
-              if (surahPlaybackRef.current !== surahState) return;
-              setIsAudioPlaying(true);
-              setIsAudioLoading(false);
-              setAudioError(null);
-            })
-            .catch((err) => {
-              if (err?.name === 'AbortError' || surahPlaybackRef.current !== surahState) return;
-              tryNext(nextIdx + 1);
-            });
-        };
-        tryNext(surahState.idx + 1);
-        return;
-      }
-      setIsAudioPlaying(false);
-      setIsAudioLoading(false);
-      setAudioError('تعذّر تشغيل التلاوة الآن — تأكد من الاتصال بالإنترنت أو اختر سورة محفوظة بدون نت.');
-    };
-    const onWaiting = () => setIsAudioLoading(true);
-    const onPlaying = () => {
-      setIsAudioLoading(false);
-      setIsAudioPlaying(true);
-      setAudioError(null);
-    };
-    const onCanPlay = () => setIsAudioLoading(false);
-    const onPause = () => {
-      setIsAudioPlaying(false);
-      setIsAudioLoading(false);
-    };
-    audio.addEventListener('timeupdate', onTime);
-    audio.addEventListener('loadedmetadata', onMeta);
-    audio.addEventListener('ended', onEnd);
-    audio.addEventListener('error', onErr);
-    audio.addEventListener('waiting', onWaiting);
-    audio.addEventListener('playing', onPlaying);
-    audio.addEventListener('canplay', onCanPlay);
-    audio.addEventListener('pause', onPause);
-    return () => {
-      audio.removeEventListener('timeupdate', onTime);
-      audio.removeEventListener('loadedmetadata', onMeta);
-      audio.removeEventListener('ended', onEnd);
-      audio.removeEventListener('error', onErr);
-      audio.removeEventListener('waiting', onWaiting);
-      audio.removeEventListener('playing', onPlaying);
-      audio.removeEventListener('canplay', onCanPlay);
-      audio.removeEventListener('pause', onPause);
-    };
-  }, []);
-
-  const refreshTawasheehOffline = async () => {
-    const map = await listOfflineTawasheeh();
-    setTawasheehOfflineMap(map);
-  };
-
-  useEffect(() => {
-    void refreshTawasheehOffline();
-  }, []);
-
-  const revokeTawasheehBlob = () => {
-    if (tawasheehBlobUrlRef.current) {
-      try {
-        URL.revokeObjectURL(tawasheehBlobUrlRef.current);
-      } catch {
-        // ignore
-      }
-      tawasheehBlobUrlRef.current = null;
-    }
-  };
-
-  const handlePlayTawasheeh = (track: TawasheehTrack, playlist?: TawasheehTrack[]) => {
-    const audio = tawasheehAudioRef.current;
-    if (!audio) return;
-    stopAllAppAudio('tawasheeh');
-    if (playlist && playlist.length > 0) {
-      setTawasheehQueue(playlist);
-    }
-    setTawasheehTrack(track);
-    setTawasheehError(null);
-    setTawasheehLoading(true);
-    setTawasheehCurrentTime(0);
-    setTawasheehDuration(track.durationSec || 0);
-    revokeTawasheehBlob();
-
-    const onlineCandidates = [track.url, toAudioProxyUrl(track.url)];
-    const attempt = { trackId: track.id, candidates: onlineCandidates, idx: 0 };
-    tawasheehAttemptRef.current = attempt;
-
-    const playCandidate = (startIdx: number) => {
-      if (tawasheehAttemptRef.current !== attempt) return;
-      if (startIdx >= attempt.candidates.length) {
-        setTawasheehPlaying(false);
-        setTawasheehLoading(false);
-        setTawasheehError('تعذّر تشغيل المقطع الآن — تحقق من الإنترنت أو حمّله للاستماع بدون نت.');
-        return;
-      }
-      attempt.idx = startIdx;
-      audio.preload = 'auto';
-      audio.src = attempt.candidates[startIdx];
-      audio
-        .play()
-        .then(() => {
-          if (tawasheehAttemptRef.current !== attempt) return;
-          setTawasheehPlaying(true);
-          setTawasheehLoading(false);
-          setTawasheehError(null);
-        })
-        .catch((err) => {
-          if (err?.name === 'AbortError' || tawasheehAttemptRef.current !== attempt) return;
-          playCandidate(startIdx + 1);
-        });
-    };
-
-    const isSavedOffline = Boolean(tawasheehOfflineMap[track.id]);
-    if (isSavedOffline || !navigator.onLine) {
-      void (async () => {
-        const blobUrl = await getOfflineTawasheehBlobUrl(track.url);
-        if (tawasheehAttemptRef.current !== attempt) {
-          if (blobUrl) URL.revokeObjectURL(blobUrl);
-          return;
-        }
-        if (blobUrl) {
-          tawasheehBlobUrlRef.current = blobUrl;
-          attempt.idx = attempt.candidates.length;
-          audio.src = blobUrl;
-          audio.load();
-          audio
-            .play()
-            .then(() => {
-              if (tawasheehAttemptRef.current !== attempt) return;
-              setTawasheehPlaying(true);
-              setTawasheehLoading(false);
-              setTawasheehError(null);
-            })
-            .catch(() => {
-              setTawasheehPlaying(false);
-              setTawasheehLoading(false);
-              setTawasheehError('تعذّر تشغيل النسخة المحفوظة.');
-            });
-          return;
-        }
-        if (!navigator.onLine) {
-          setTawasheehPlaying(false);
-          setTawasheehLoading(false);
-          setTawasheehError('أنت غير متصل بالإنترنت وهذا المقطع غير محفوظ بدون نت.');
-          return;
-        }
-        playCandidate(0);
-      })();
-      return;
-    }
-
-    playCandidate(0);
-  };
-
-  const handleToggleTawasheehPlay = () => {
-    const audio = tawasheehAudioRef.current;
-    if (!audio || !tawasheehTrack) return;
-    if (tawasheehPlaying) {
-      audio.pause();
-      setTawasheehPlaying(false);
-    } else {
-      stopAllAppAudio('tawasheeh');
-      setTawasheehLoading(true);
-      audio
-        .play()
-        .then(() => {
-          setTawasheehPlaying(true);
-          setTawasheehLoading(false);
-          setTawasheehError(null);
-        })
-        .catch(() => {
-          setTawasheehPlaying(false);
-          setTawasheehLoading(false);
-          setTawasheehError('تعذّر تشغيل المقطع الآن.');
-        });
-    }
-  };
-
-  const handleStepTawasheeh = (delta: number) => {
-    const list = tawasheehQueue.length > 0 ? tawasheehQueue : TAWASHEEH_TRACKS;
-    if (!tawasheehTrack || list.length === 0) return;
-    const idx = list.findIndex((t) => t.id === tawasheehTrack.id);
-    const nextIdx = (idx + delta + list.length) % list.length;
-    handlePlayTawasheeh(list[nextIdx], list);
-  };
-
-  const handleSeekTawasheeh = (sec: number) => {
-    const audio = tawasheehAudioRef.current;
-    if (!audio || !Number.isFinite(sec)) return;
-    audio.currentTime = Math.max(0, sec);
-    setTawasheehCurrentTime(Math.max(0, sec));
-  };
-
-  const handleCloseTawasheeh = () => {
-    tawasheehAttemptRef.current = null;
-    if (tawasheehAudioRef.current) {
-      tawasheehAudioRef.current.pause();
-      tawasheehAudioRef.current.removeAttribute('src');
-      tawasheehAudioRef.current.load();
-    }
-    revokeTawasheehBlob();
-    setTawasheehPlaying(false);
-    setTawasheehLoading(false);
-    setTawasheehError(null);
-    setTawasheehTrack(null);
-  };
-
-  // Sync MediaSession metadata & lock-screen controls for Tawasheeh background playback
-  useEffect(() => {
-    if (!tawasheehTrack || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
-    try {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: tawasheehTrack.title,
-        artist: tawasheehTrack.artistName,
-        album: 'يقين — تواشيح وابتهالات',
-        artwork: [
-          { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
-          { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
-        ],
-      });
-      navigator.mediaSession.playbackState = tawasheehPlaying ? 'playing' : 'paused';
-      navigator.mediaSession.setActionHandler('play', () => {
-        tawasheehAudioRef.current?.play().catch(() => undefined);
-      });
-      navigator.mediaSession.setActionHandler('pause', () => {
-        tawasheehAudioRef.current?.pause();
-      });
-      navigator.mediaSession.setActionHandler('previoustrack', () => handleStepTawasheeh(-1));
-      navigator.mediaSession.setActionHandler('nexttrack', () => handleStepTawasheeh(1));
-      navigator.mediaSession.setActionHandler('stop', () => handleCloseTawasheeh());
-    } catch {
-      // ignore unsupported MediaSession handlers
-    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tawasheehTrack, tawasheehPlaying]);
+  }, [notifSettings, todayTimes, medications, customHabits, hijriOffset]);
 
   useEffect(() => {
     const onStopOtherAudio = (e: Event) => {
       const source = (e as CustomEvent<{ source?: string }>).detail?.source;
-      if (source !== 'global-audio' && audioRef.current && !audioRef.current.paused) {
-        audioRef.current.pause();
-        setIsAudioPlaying(false);
-      }
-      if (source !== 'radio' && radioAudioRef.current && !radioAudioRef.current.paused) {
-        radioAudioRef.current.pause();
-        setRadioStatus('idle');
-      }
-      if (source !== 'tawasheeh' && tawasheehAudioRef.current && !tawasheehAudioRef.current.paused) {
-        tawasheehAudioRef.current.pause();
-        setTawasheehPlaying(false);
-      }
+      if (source === 'global-audio') stopAllPlayersExcept('quran');
+      else if (source === 'radio') stopAllPlayersExcept('radio');
+      else if (source === 'tawasheeh') stopAllPlayersExcept('tawasheeh');
+      else if (source === 'adhan') stopAllPlayersExcept('adhan');
     };
     window.addEventListener(YA_STOP_AUDIO_EVENT, onStopOtherAudio);
     return () => window.removeEventListener(YA_STOP_AUDIO_EVENT, onStopOtherAudio);
-  }, []);
-
-  const handlePlayTrack = (reciter: ReciterInfo, surahNumber: number, surahName: string) => {
-    stopAllAppAudio('global-audio');
-    // Pause live radio if playing
-    if (radioAudioRef.current && !radioAudioRef.current.paused) {
-      radioAudioRef.current.pause();
-      setRadioStatus('idle');
-    }
-    ayahQueueRef.current = null;
-    const rawUrl = buildSurahAudioUrl(reciter, surahNumber);
-    const paddedSurah = String(resolveRealSurahNumber(surahNumber)).padStart(3, '0');
-    const isObada = reciter.id === 'muhammad-obada' || rawUrl.includes('mohammed-abada');
-
-    // Direct CDN mirrors FIRST (fastest byte-range streaming without proxy round-trip),
-    // then same-origin /api/audio-proxy fallback (same reciter only — never another reciter!)
-    const candidates: string[] = [];
-    if (isObada) {
-      const mirror1 = `https://ia601403.us.archive.org/24/items/mohammed-abada/${paddedSurah}.mp3`;
-      const mirror2 = `https://ia801403.us.archive.org/24/items/mohammed-abada/${paddedSurah}.mp3`;
-      candidates.push(mirror1, mirror2, toAudioProxyUrl(mirror1), toAudioProxyUrl(mirror2));
-    } else {
-      candidates.push(rawUrl, toAudioProxyUrl(rawUrl));
-    }
-
-    const playbackState = { rawUrl, candidates, idx: 0 };
-    surahPlaybackRef.current = playbackState;
-    setAudioError(null);
-    setIsAudioLoading(true);
-    setAudioCurrentTime(0);
-    setAudioDuration(0);
-    setCurrentTrack({
-      reciterId: reciter.id,
-      reciterName: reciter.name,
-      surahNumber,
-      realSurahNumber: resolveRealSurahNumber(surahNumber),
-      surahName,
-      url: rawUrl,
-      mode: 'surah',
-    });
-    const audio = audioRef.current;
-    if (!audio) return;
-
-    if (activeQuranBlobRef.current) {
-      try {
-        URL.revokeObjectURL(activeQuranBlobRef.current);
-      } catch {
-        // ignore
-      }
-      activeQuranBlobRef.current = null;
-    }
-
-    const tryCandidate = (startIdx: number) => {
-      if (surahPlaybackRef.current !== playbackState) return;
-      if (startIdx >= playbackState.candidates.length) {
-        setIsAudioPlaying(false);
-        setIsAudioLoading(false);
-        setAudioError('تعذّر تشغيل التلاوة الآن — تأكد من الاتصال بالإنترنت أو احفظ السورة للعمل بدون نت.');
-        return;
-      }
-      playbackState.idx = startIdx;
-      audio.preload = 'auto';
-      audio.src = playbackState.candidates[startIdx];
-      audio
-        .play()
-        .then(() => {
-          if (surahPlaybackRef.current !== playbackState) return;
-          setIsAudioPlaying(true);
-          setAudioError(null);
-        })
-        .catch((err) => {
-          if (err?.name === 'AbortError' || surahPlaybackRef.current !== playbackState) return;
-          tryCandidate(startIdx + 1);
-        });
-    };
-
-    // Offline first when disconnected (checks both new direct node and legacy Archive download URL)
-    if (!navigator.onLine) {
-      const legacyUrl = isObada
-        ? `https://archive.org/download/mohammed-abada/${paddedSurah}.mp3`
-        : null;
-      void (async () => {
-        const blobUrl =
-          (await getCachedAudioObjectUrl('yaqeen-offline-quran-v1', rawUrl)) ||
-          (legacyUrl ? await getCachedAudioObjectUrl('yaqeen-offline-quran-v1', legacyUrl) : null);
-        if (surahPlaybackRef.current !== playbackState) return;
-        if (blobUrl) {
-          activeQuranBlobRef.current = blobUrl;
-          playbackState.idx = playbackState.candidates.length; // do not retry online when offline
-          audio.src = blobUrl;
-          audio.load();
-          audio
-            .play()
-            .then(() => {
-              setIsAudioPlaying(true);
-              setIsAudioLoading(false);
-              setAudioError(null);
-            })
-            .catch(() => {
-              setIsAudioPlaying(false);
-              setIsAudioLoading(false);
-              setAudioError('تعذّر تشغيل الملف المحفوظ للسورة.');
-            });
-          return;
-        }
-        setIsAudioPlaying(false);
-        setIsAudioLoading(false);
-        setAudioError('أنت غير متصل بالإنترنت وهذه السورة غير محفوظة للاستماع بدون نت.');
-      })();
-      return;
-    }
-
-    // Call play() SYNCHRONOUSLY inside user tap gesture to keep mobile Safari/Chrome playback unlocked!
-    tryCandidate(0);
-  };
-
-  const handlePlayAyahQueue = (
-    reciter: ReciterInfo,
-    surahNumber: number,
-    surahName: string,
-    ayahs: QuranAyah[],
-    startIndex: number
-  ) => {
-    const playableReciter = reciter.everyAyahFolder ? reciter : RECITERS[0];
-    if (!reciter.everyAyahFolder) {
-      setSelectedReciterId(playableReciter.id);
-    }
-    ayahQueueRef.current = {
-      reciter: playableReciter,
-      surahNumber,
-      surahName,
-      ayahs,
-      currentIndex: startIndex,
-      usedFallback: false,
-      usedProxy: false,
-    };
-    playAyahAtIndex(startIndex, false, false);
-  };
-
-  const handleStepAyah = (delta: number) => {
-    const queue = ayahQueueRef.current;
-    if (!queue) return;
-    const nextIdx = queue.currentIndex + delta;
-    if (nextIdx >= 0 && nextIdx < queue.ayahs.length) {
-      playAyahAtIndex(nextIdx, false);
-    }
-  };
-
-  const handleToggleAudioPlay = () => {
-    const audio = audioRef.current;
-    if (!audio || !currentTrack) return;
-    if (isAudioPlaying) {
-      audio.pause();
-      setIsAudioPlaying(false);
-    } else {
-      audio
-        .play()
-        .then(() => {
-          setIsAudioPlaying(true);
-          setAudioError(null);
-        })
-        .catch(() => setAudioError('تعذّر تشغيل البث الصوتي الآن.'));
-    }
-  };
+  }, [stopAllPlayersExcept]);
 
   const restoreNavEntry = (entry: {
     route: AppRoute;
@@ -2785,7 +2040,6 @@ export default function App() {
     restoreNavEntry(lastEntry);
   };
 
-  // Android Hardware Back Button: close open modals/drawers/menus first, then navigate back
   const backButtonStateRef = useRef({
     adhanVideoOpen: false,
     pendingSpeechOpen: false,
@@ -2883,85 +2137,24 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8F6F1] text-[#181A18] dark:bg-[#0B110F] dark:text-[#EFECE6] transition-colors">
-      {/* Lightweight Tap-to-Skip Splash Screen */}
       {showSplash && <SplashScreen onDone={() => setShowSplash(false)} />}
 
-      {/* Hidden Global Audio Element */}
       <audio ref={audioRef} preload="none" />
-      {/* Hidden Persistent Live Quran Radio Audio Element */}
-      <audio
-        ref={radioAudioRef}
-        preload="none"
-        onPlaying={() => {
-          setRadioStatus('playing');
-          setRadioErrorMsg(null);
-        }}
-        onWaiting={() => setRadioStatus('loading')}
-        onLoadStart={() => {
-          if (radioStation) setRadioStatus('loading');
-        }}
-        onCanPlay={() => {
-          if (radioAudioRef.current && !radioAudioRef.current.paused) setRadioStatus('playing');
-        }}
-        onError={() => {
-          if (!radioStation) return;
-          const nextIdx = radioStreamIdxRef.current + 1;
-          if (nextIdx < radioStation.streams.length) {
-            startRadioStream(radioStation, nextIdx);
-          } else {
-            setRadioStatus('error');
-            setRadioErrorMsg('تعذّر تشغيل البث المباشر الآن — تأكد من الإنترنت أو اضغط إعادة المحاولة.');
-          }
-        }}
-      />
-      {/* Hidden Persistent Tawasheeh & Ibtihalat Audio Element */}
+      <audio ref={radioAudioRef} preload="none" />
       <audio
         ref={tawasheehAudioRef}
         preload="none"
-        onPlaying={() => {
-          setTawasheehPlaying(true);
-          setTawasheehLoading(false);
-          setTawasheehError(null);
-        }}
-        onPause={() => setTawasheehPlaying(false)}
-        onWaiting={() => setTawasheehLoading(true)}
-        onCanPlay={() => setTawasheehLoading(false)}
-        onTimeUpdate={(e) => setTawasheehCurrentTime(e.currentTarget.currentTime || 0)}
-        onLoadedMetadata={(e) => {
-          if (Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0) {
-            setTawasheehDuration(e.currentTarget.duration);
-          }
-        }}
         onEnded={() => {
-          if (tawasheehLoopRef.current && tawasheehAudioRef.current) {
+          if (tawasheehLoop && tawasheehAudioRef.current) {
             tawasheehAudioRef.current.currentTime = 0;
-            tawasheehAudioRef.current.play().catch(() => setTawasheehPlaying(false));
+            tawasheehAudioRef.current.play().catch(() => undefined);
           } else {
             handleStepTawasheeh(1);
           }
         }}
-        onError={() => {
-          const attempt = tawasheehAttemptRef.current;
-          const audio = tawasheehAudioRef.current;
-          if (!attempt || !audio) return;
-          const nextIdx = attempt.idx + 1;
-          if (nextIdx < attempt.candidates.length) {
-            attempt.idx = nextIdx;
-            audio.src = attempt.candidates[nextIdx];
-            audio.play().catch(() => {
-              setTawasheehPlaying(false);
-              setTawasheehLoading(false);
-              setTawasheehError('تعذّر تشغيل المقطع الآن.');
-            });
-          } else {
-            setTawasheehPlaying(false);
-            setTawasheehLoading(false);
-            setTawasheehError('تعذّر تشغيل المقطع الآن — تحقق من الإنترنت أو احفظه بدون نت.');
-          }
-        }}
       />
+      <audio ref={adhanAudioRef} preload="none" />
 
-      {/* Google Maps Demo Key Quota Banner (Case A) */}
       {gmpQuotaExceeded && (
         <div
           role="alert"
@@ -2992,10 +2185,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Top Navigation Bar — strict 3-zone single-line contract */}
       <header className="yaqeen-header sticky top-0 z-40 bg-[#F8F6F1]/92 dark:bg-[#0B110F]/92 backdrop-blur-md border-b border-[#181A18]/10 dark:border-white/10">
         <div className="yaqeen-header-inner max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
-          {/* Zone 1: Custom Yaqeen Emblem + Brand Wordmark */}
           <button
             type="button"
             onClick={() => handleNavigate('home')}
@@ -3013,7 +2204,6 @@ export default function App() {
             </span>
           </button>
 
-          {/* Zone 2: Clean single-line navigation links with NEW badges */}
           <nav className="hidden lg:flex items-center gap-5 text-sm font-medium">
             {navItems.map((item) => {
               const active = route === item.id;
@@ -3040,7 +2230,6 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Primary action + crisp search/welcome/install/theme/notification icons */}
           <div className="yaqeen-header-actions flex items-center gap-2 shrink-0">
             <button
               type="button"
@@ -3128,7 +2317,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Mobile Drawer */}
         {mobileMenuOpen && (
           <div className="lg:hidden border-t border-[#181A18]/10 dark:border-white/10 bg-[#F8F6F1] dark:bg-[#0F1714] px-4 py-3 space-y-1">
             {navItems.map((item) => (
@@ -3137,9 +2325,7 @@ export default function App() {
                 type="button"
                 onClick={() => handleNavigate(item.id)}
                 className={`w-full text-right px-3 py-2.5 rounded-lg text-sm font-medium flex items-center justify-between ${
-                  route === item.id
-                    ? 'bg-[#14533C] text-white'
-                    : 'hover:bg-[#EFECE5] dark:hover:bg-white/5'
+                  route === item.id ? 'bg-[#14533C] text-white' : 'hover:bg-[#EFECE5] dark:hover:bg-white/5'
                 }`}
               >
                 <span>{item.label}</span>
@@ -3352,13 +2538,11 @@ export default function App() {
         </div>
       ) : null}
 
-      {/* Main Content */}
       <main
         className={`yaqeen-main flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-9 ${
-          currentTrack || radioStation || tawasheehTrack ? 'pb-28' : ''
+          hasAnyActivePlayer ? 'pb-28' : ''
         }`}
       >
-        {/* Persistent Sticky Floating Back Arrow — moves with you while scrolling */}
         {route !== 'home' && (
           <div className="yaqeen-sticky-back sticky top-[74px] z-30 h-0 overflow-visible pointer-events-none mb-14 sm:mb-12">
             <button
@@ -3373,14 +2557,11 @@ export default function App() {
           </div>
         )}
 
-        {/* Missed Daily Wird Gentle Alert on Home */}
         {route === 'home' && isWirdMissedToday && !wirdBannerDismissed && (
           <div className="mb-6 rounded-2xl bg-[#FBF6EA] dark:bg-[#19160E] border border-[#C9B382]/55 px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 text-xs sm:text-sm text-[#4F4736] dark:text-[#E8DFC8]">
               <AlertTriangle className="w-4 h-4 text-[#9A7B3E] dark:text-[#E2C27A] shrink-0" />
-              <span>
-                تذكير لطيف: لم تُتم ورد القرآن اليومي بعد — خصّص دقائق هادئة لتلاوته اليوم.
-              </span>
+              <span>تذكير لطيف: لم تُتم ورد القرآن اليومي بعد — خصّص دقائق هادئة لتلاوته اليوم.</span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
@@ -3435,311 +2616,244 @@ export default function App() {
             </div>
           }
         >
+          {route === 'prayer-guide' && (
+            <PrayerGuideView
+              selectedCity={selectedCity}
+              onSelectCity={setSelectedCity}
+              initialTab={prayerGuideTab}
+            />
+          )}
 
-        {route === 'prayer-guide' && (
-          <PrayerGuideView
-            selectedCity={selectedCity}
-            onSelectCity={setSelectedCity}
-            initialTab={prayerGuideTab}
-          />
-        )}
-
-        {route === 'mushaf' && (
-          <MushafAudioView
-            reciters={allReciters}
-            selectedReciter={selectedReciter}
-            onSelectReciter={(r) => setSelectedReciterId(r.id)}
-            recitersLoading={recitersLoading}
-            recitersError={recitersError}
-            onRefreshReciters={() => loadFullReciters(true)}
-            currentTrack={currentTrack}
-            isAudioPlaying={isAudioPlaying}
-            repeatAyah={repeatAyah}
-            onToggleRepeatAyah={() => setRepeatAyah((v) => !v)}
-            onPlayTrack={handlePlayTrack}
-            onPlayAyahQueue={handlePlayAyahQueue}
-            onTogglePlay={handleToggleAudioPlay}
-            onOpenCardMaker={(text, source, meta) =>
-              handleNavigate('cards', {
-                cardPreset: {
-                  text,
-                  source,
-                  surahNumber: meta?.surahNumber,
-                  ayahNumbers: meta?.ayahNumbers,
-                },
-              })
-            }
-            initialSurahNumber={mushafTargetSurah}
-          />
-        )}
-
-        {route === 'hadith-adhkar' && (
-          <HadithAdhkarView
-            activeTab={hadithTab}
-            onChangeTab={setHadithTab}
-            onOpenCardMaker={(text, source) => handleNavigate('cards', { cardPreset: { text, source } })}
-            onOpenSurah={(surahNumber) => handleNavigate('mushaf', { surahNumber })}
-          />
-        )}
-
-        {route === 'stories' && (
-          <StoriesView
-            onOpenCardMaker={(text, source) => handleNavigate('cards', { cardPreset: { text, source } })}
-          />
-        )}
-
-        {route === 'habits' && (
-          <HabitsFridayView
-            now={now}
-            activeTab={habitsTab}
-            onChangeTab={setHabitsTab}
-            todayTimes={todayTimes}
-            onOpenKahf={() => handleNavigate('mushaf', { surahNumber: 18 })}
-            sadaqahEntries={sadaqahEntries}
-            onAddSadaqah={(entry) =>
-              setSadaqahEntries((prev) => [
-                { ...entry, id: `${Date.now()}`, createdAt: Date.now() },
-                ...prev,
-              ])
-            }
-            onDeleteSadaqah={(id) =>
-              setSadaqahEntries((prev) => prev.filter((e) => e.id !== id))
-            }
-            waterCups={waterCups}
-            waterGoal={waterGoal}
-            onSetWaterCups={(cups) =>
-              setWaterByDate((prev) => ({ ...prev, [dateKey]: cups }))
-            }
-            onSetWaterGoal={setWaterGoal}
-            medications={medications}
-            onAddMedication={(med) =>
-              setMedications((prev) => [
-                { ...med, id: `med-${Date.now()}`, takenByDate: {} },
-                ...prev,
-              ])
-            }
-            onDeleteMedication={(id) =>
-              setMedications((prev) => prev.filter((m) => m.id !== id))
-            }
-            onToggleMedicationEnabled={(id) =>
-              setMedications((prev) =>
-                prev.map((m) => (m.id === id ? { ...m, enabled: !m.enabled } : m))
-              )
-            }
-            onToggleMedicationDose={(id, time) =>
-              setMedications((prev) =>
-                prev.map((m) => {
-                  if (m.id !== id) return m;
-                  const currentList = m.takenByDate[dateKey] ?? [];
-                  const updated = currentList.includes(time)
-                    ? currentList.filter((t) => t !== time)
-                    : [...currentList, time];
-                  return {
-                    ...m,
-                    takenByDate: { ...m.takenByDate, [dateKey]: updated },
-                  };
+          {route === 'mushaf' && (
+            <MushafAudioView
+              reciters={allReciters}
+              selectedReciter={selectedReciter}
+              onSelectReciter={(r) => setSelectedReciterId(r.id)}
+              recitersLoading={recitersLoading}
+              recitersError={recitersError}
+              onRefreshReciters={() => void loadFullReciters(true)}
+              currentTrack={currentTrack}
+              isAudioPlaying={isAudioPlaying}
+              repeatAyah={repeatAyah}
+              onToggleRepeatAyah={() => setRepeatAyah((v) => !v)}
+              onPlayTrack={handlePlayTrack}
+              onPlayAyahQueue={handlePlayAyahQueue}
+              onTogglePlay={handleToggleAudioPlay}
+              onOpenCardMaker={(text, source, meta) =>
+                handleNavigate('cards', {
+                  cardPreset: {
+                    text,
+                    source,
+                    surahNumber: meta?.surahNumber,
+                    ayahNumbers: meta?.ayahNumbers,
+                  },
                 })
-              )
-            }
-            customHabits={customHabits}
-            onAddHabit={(habit) =>
-              setCustomHabits((prev) => [
-                { ...habit, id: `hab-${Date.now()}`, completedDates: [] },
-                ...prev,
-              ])
-            }
-            onToggleHabitDone={(id) =>
-              setCustomHabits((prev) =>
-                prev.map((h) => {
-                  if (h.id !== id) return h;
-                  const done = h.completedDates.includes(dateKey);
-                  return {
-                    ...h,
-                    completedDates: done
-                      ? h.completedDates.filter((d) => d !== dateKey)
-                      : [...h.completedDates, dateKey],
-                  };
-                })
-              )
-            }
-            onToggleHabitReminder={(id) =>
-              setCustomHabits((prev) =>
-                prev.map((h) =>
-                  h.id === id ? { ...h, reminderEnabled: !h.reminderEnabled } : h
-                )
-              )
-            }
-            onDeleteHabit={(id) =>
-              setCustomHabits((prev) => prev.filter((h) => h.id !== id))
-            }
-            fridayChecklist={fridayChecklist}
-            onToggleFridayItem={(id) =>
-              setFridayStore((prev) => {
-                const base = prev.week === weekStamp ? prev.checks : {};
-                return { week: weekStamp, checks: { ...base, [id]: !base[id] } };
-              })
-            }
-            salawatCount={salawatCount}
-            onIncrementSalawat={() => setSalawatCount((c) => c + 1)}
-            onResetSalawat={() => setSalawatCount(0)}
-            prayerLogByDate={prayerLogByDate}
-            onSetPrayerStatus={handleSetPrayerStatus}
-            notifSettings={notifSettings}
-            onUpdateNotifSettings={(patch) =>
-              setNotifSettings((prev) => ({ ...prev, ...patch }))
-            }
-          />
-        )}
-
-        {route === 'listen' && (
-          <ListenQuranView
-            reciters={allReciters}
-            recitersLoading={recitersLoading}
-            onRefreshReciters={() => void loadFullReciters(true)}
-            selectedReciter={selectedReciter}
-            onSelectReciter={(r) => setSelectedReciterId(r.id)}
-            currentTrack={currentTrack}
-            isAudioPlaying={isAudioPlaying}
-            isAudioLoading={isAudioLoading}
-            audioError={audioError}
-            onPlayTrack={(reciter, surahNumber, surahName) =>
-              handlePlayTrack(reciter, surahNumber, surahName)
-            }
-            onTogglePlay={() => {
-              const audio = audioRef.current;
-              if (!audio) return;
-              if (audio.paused) {
-                setIsAudioLoading(true);
-                audio
-                  .play()
-                  .then(() => setIsAudioPlaying(true))
-                  .catch(() => {
-                    setIsAudioPlaying(false);
-                    setIsAudioLoading(false);
-                  });
-              } else {
-                audio.pause();
-                setIsAudioPlaying(false);
-                setIsAudioLoading(false);
               }
-            }}
-          />
-        )}
+              initialSurahNumber={mushafTargetSurah}
+            />
+          )}
 
-        {route === 'tawasheeh' && (
-          <TawasheehView
-            currentTrack={tawasheehTrack}
-            isPlaying={tawasheehPlaying}
-            isLoading={tawasheehLoading}
-            offlineMap={tawasheehOfflineMap}
-            onRefreshOffline={refreshTawasheehOffline}
-            onPlayTrack={handlePlayTawasheeh}
-            onTogglePlay={handleToggleTawasheehPlay}
-          />
-        )}
+          {route === 'hadith-adhkar' && (
+            <HadithAdhkarView
+              activeTab={hadithTab}
+              onChangeTab={setHadithTab}
+              onOpenCardMaker={(text, source) => handleNavigate('cards', { cardPreset: { text, source } })}
+              onOpenSurah={(surahNumber) => handleNavigate('mushaf', { surahNumber })}
+            />
+          )}
 
-        {route === 'occasions' && (
-          <UpcomingOccasionsView
-            now={now}
-            hijriOffset={hijriOffset}
-            onChangeHijriOffset={setHijriOffset}
-          />
-        )}
+          {route === 'stories' && (
+            <StoriesView
+              onOpenCardMaker={(text, source) => handleNavigate('cards', { cardPreset: { text, source } })}
+            />
+          )}
 
-        {route === 'sunnah' && <SunnahLibraryView />}
+          {route === 'habits' && (
+            <HabitsFridayView
+              now={now}
+              activeTab={habitsTab}
+              onChangeTab={setHabitsTab}
+              todayTimes={todayTimes}
+              onOpenKahf={() => handleNavigate('mushaf', { surahNumber: 18 })}
+              sadaqahEntries={sadaqahEntries}
+              onAddSadaqah={(entry) =>
+                setSadaqahEntries((prev) => [{ ...entry, id: `${Date.now()}`, createdAt: Date.now() }, ...prev])
+              }
+              onDeleteSadaqah={(id) => setSadaqahEntries((prev) => prev.filter((e) => e.id !== id))}
+              waterCups={waterCups}
+              waterGoal={waterGoal}
+              onSetWaterCups={(cups) => setWaterByDate((prev) => ({ ...prev, [dateKey]: cups }))}
+              onSetWaterGoal={setWaterGoal}
+              medications={medications}
+              onAddMedication={(med) =>
+                setMedications((prev) => [...prev, { ...med, id: `med-${Date.now()}`, takenByDate: {} }])
+              }
+              onDeleteMedication={(id) => setMedications((prev) => prev.filter((m) => m.id !== id))}
+              onToggleMedicationEnabled={(id) =>
+                setMedications((prev) => prev.map((m) => (m.id === id ? { ...m, enabled: !m.enabled } : m)))
+              }
+              onToggleMedicationDose={(id, time) =>
+                setMedications((prev) =>
+                  prev.map((m) => {
+                    if (m.id !== id) return m;
+                    const currentList = m.takenByDate[dateKey] ?? [];
+                    const updated = currentList.includes(time)
+                      ? currentList.filter((t) => t !== time)
+                      : [...currentList, time];
+                    return { ...m, takenByDate: { ...m.takenByDate, [dateKey]: updated } };
+                  })
+                )
+              }
+              customHabits={customHabits}
+              onAddHabit={(habit) =>
+                setCustomHabits((prev) => [...prev, { ...habit, id: `hab-${Date.now()}`, completedDates: [] }])
+              }
+              onToggleHabitDone={(id) =>
+                setCustomHabits((prev) =>
+                  prev.map((h) => {
+                    if (h.id !== id) return h;
+                    const done = h.completedDates.includes(dateKey);
+                    return {
+                      ...h,
+                      completedDates: done
+                        ? h.completedDates.filter((d) => d !== dateKey)
+                        : [...h.completedDates, dateKey],
+                    };
+                  })
+                )
+              }
+              onToggleHabitReminder={(id) =>
+                setCustomHabits((prev) =>
+                  prev.map((h) => (h.id === id ? { ...h, reminderEnabled: !h.reminderEnabled } : h))
+                )
+              }
+              onDeleteHabit={(id) => setCustomHabits((prev) => prev.filter((h) => h.id !== id))}
+              fridayChecklist={fridayChecklist}
+              onToggleFridayItem={(id) =>
+                setFridayStore((prev) => {
+                  const base = prev.week === weekStamp ? prev.checks : {};
+                  return { week: weekStamp, checks: { ...base, [id]: !base[id] } };
+                })
+              }
+              salawatCount={salawatCount}
+              onIncrementSalawat={() => setSalawatCount((c) => c + 1)}
+              onResetSalawat={() => setSalawatCount(0)}
+              prayerLogByDate={prayerLogByDate}
+              onSetPrayerStatus={handleSetPrayerStatus}
+              notifSettings={notifSettings}
+              onUpdateNotifSettings={(patch) => setNotifSettings((prev) => ({ ...prev, ...patch }))}
+            />
+          )}
 
-        {route === 'calendar' && (
-          <CalendarImamsView
-            now={now}
-            hijriOffset={hijriOffset}
-            onChangeHijriOffset={setHijriOffset}
-            activeTab={calendarTab}
-            onChangeTab={setCalendarTab}
-            onOpenOccasions={() => handleNavigate('occasions')}
-          />
-        )}
+          {route === 'listen' && (
+            <ListenQuranView
+              reciters={allReciters}
+              recitersLoading={recitersLoading}
+              onRefreshReciters={() => void loadFullReciters(true)}
+              selectedReciter={selectedReciter}
+              onSelectReciter={(r) => setSelectedReciterId(r.id)}
+              currentTrack={currentTrack}
+              isAudioPlaying={isAudioPlaying}
+              isAudioLoading={isAudioLoading}
+              audioError={audioError}
+              onPlayTrack={handlePlayTrack}
+              onTogglePlay={handleToggleAudioPlay}
+            />
+          )}
 
-        {route === 'cards' && (
-          <CardMakerView
-            initialPreset={cardPreset}
-            reciters={allReciters}
-            selectedReciter={selectedReciter}
-            onSelectReciter={(r) => setSelectedReciterId(r.id)}
-            globalAudioPlaying={isAudioPlaying}
-          />
-        )}
+          {route === 'tawasheeh' && (
+            <TawasheehView
+              currentTrack={tawasheehTrack}
+              isPlaying={tawasheehPlaying}
+              isLoading={tawasheehLoading}
+              offlineMap={tawasheehOfflineMap}
+              onRefreshOffline={refreshTawasheehOffline}
+              onPlayTrack={handlePlayTawasheeh}
+              onTogglePlay={handleToggleTawasheehPlay}
+            />
+          )}
 
-        {route === 'ask-ai' && <AskYaqeenAIView />}
+          {route === 'occasions' && (
+            <UpcomingOccasionsView now={now} hijriOffset={hijriOffset} onChangeHijriOffset={setHijriOffset} />
+          )}
 
-        {route === 'mosques' && <NearbyMosquesView selectedCity={selectedCity} />}
+          {route === 'sunnah' && <SunnahLibraryView />}
 
-        {route === 'radio' && (
-          <QuranRadioPanel
-            activeStation={radioStation}
-            status={radioStatus}
-            errorMsg={radioErrorMsg}
-            volume={radioVolume}
-            muted={radioMuted}
-            onToggleStation={handleToggleRadioStation}
-            onRetryStation={handleRetryRadioStation}
-            onSetVolume={(v) => {
-              setRadioVolume(v);
-              if (v > 0 && radioMuted) setRadioMuted(false);
-            }}
-            onToggleMute={() => setRadioMuted((m) => !m)}
-          />
-        )}
+          {route === 'calendar' && (
+            <CalendarImamsView
+              now={now}
+              hijriOffset={hijriOffset}
+              onChangeHijriOffset={setHijriOffset}
+              activeTab={calendarTab}
+              onChangeTab={setCalendarTab}
+              onOpenOccasions={() => handleNavigate('occasions')}
+            />
+          )}
 
-        {route === 'tasbih' && <ElectronicTasbihPanel />}
+          {route === 'cards' && (
+            <CardMakerView
+              initialPreset={cardPreset}
+              reciters={allReciters}
+              selectedReciter={selectedReciter}
+              onSelectReciter={(r) => setSelectedReciterId(r.id)}
+              globalAudioPlaying={isAudioPlaying}
+            />
+          )}
 
-        {route === 'ramadan-quiz' && <RamadanQuizPanel />}
+          {route === 'ask-ai' && <AskYaqeenAIView />}
 
-        {route === 'khatmah' && (
-          <KhatmahChallengePanel onJumpToMushaf={() => handleNavigate('mushaf')} />
-        )}
+          {route === 'mosques' && <NearbyMosquesView selectedCity={selectedCity} />}
 
-        {route === 'learn' && (
-          <LearnQuranView
-            onOpenSurah={(surahNumber) => handleNavigate('mushaf', { surahNumber })}
-          />
-        )}
+          {route === 'radio' && (
+            <QuranRadioPanel
+              activeStation={radioStation}
+              status={radioStatus}
+              errorMsg={radioErrorMsg}
+              volume={radioVolume}
+              muted={radioMuted}
+              onToggleStation={handleToggleRadioStation}
+              onRetryStation={handleRetryRadioStation}
+              onSetVolume={(v) => {
+                setRadioVolume(v);
+                if (v > 0 && radioMuted) setRadioMuted(false);
+              }}
+              onToggleMute={() => setRadioMuted((m) => !m)}
+            />
+          )}
 
-        {route === 'nawawi' && <NawawiFortyView />}
-
-        {route === 'tools' && (
-          <ToolsHubView
-            onOpenQuranQuiz={() => handleNavigate('quran-quiz')}
-            onOpenSurah={(surahNumber) => handleNavigate('mushaf', { surahNumber })}
-          />
-        )}
-
-        {route === 'quran-quiz' && <QuranKnowledgeQuizView />}
-
-        {route === 'deceased' && <DeceasedSadaqahView />}
-
-        {route === 'widget' && (
-          <WidgetShowcaseView
-            floatingWidgetEnabled={floatingWidgetEnabled}
-            onToggleFloatingWidget={() => setFloatingWidgetEnabled((v) => !v)}
-            widgetMode={floatingWidgetTab}
-            onChangeWidgetMode={(m) => {
-              setFloatingWidgetTab(m);
-              setFloatingWidgetIdx((i) => i + 1);
-            }}
-            nextPrayerLabel={`الصلاة القادمة: ${nextPrayer.name}${nextPrayer.isTomorrow ? ' (غداً)' : ''}`}
-            nextPrayerCountdown={formatCountdown(nextPrayer.remainingMs)}
-          />
-        )}
-
-        {(route === 'sitemap' || route === 'privacy' || route === 'terms') && (
-          <StaticInfoViews page={route} onNavigate={handleNavigate} />
-        )}
-
-        {route === 'contact' && <ContactView />}
+          {route === 'tasbih' && <ElectronicTasbihPanel />}
+          {route === 'ramadan-quiz' && <RamadanQuizPanel />}
+          {route === 'khatmah' && <KhatmahChallengePanel onJumpToMushaf={() => handleNavigate('mushaf')} />}
+          {route === 'learn' && <LearnQuranView onOpenSurah={(surahNumber) => handleNavigate('mushaf', { surahNumber })} />}
+          {route === 'nawawi' && <NawawiFortyView />}
+          {route === 'tools' && (
+            <ToolsHubView
+              onOpenQuranQuiz={() => handleNavigate('quran-quiz')}
+              onOpenSurah={(surahNumber) => handleNavigate('mushaf', { surahNumber })}
+            />
+          )}
+          {route === 'quran-quiz' && <QuranKnowledgeQuizView />}
+          {route === 'deceased' && <DeceasedSadaqahView />}
+          {route === 'widget' && (
+            <WidgetShowcaseView
+              floatingWidgetEnabled={floatingWidgetEnabled}
+              onToggleFloatingWidget={() => setFloatingWidgetEnabled((v) => !v)}
+              widgetMode={floatingWidgetTab}
+              onChangeWidgetMode={(m) => {
+                setFloatingWidgetTab(m);
+                setFloatingWidgetIdx((i) => i + 1);
+              }}
+              nextPrayerLabel={`الصلاة القادمة: ${nextPrayer.name}${nextPrayer.isTomorrow ? ' (غداً)' : ''}`}
+              nextPrayerCountdown={formatCountdown(nextPrayer.remainingMs)}
+            />
+          )}
+          {(route === 'sitemap' || route === 'privacy' || route === 'terms') && (
+            <StaticInfoViews page={route} onNavigate={handleNavigate} />
+          )}
+          {route === 'contact' && <ContactView />}
         </Suspense>
       </main>
 
-      {/* Clean Minimal Footer */}
       <footer className="border-t border-[#181A18]/10 dark:border-white/10 py-6 mt-8">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#6B6E68] dark:text-[#9CA5A0]">
           <div className="flex items-center gap-2">
@@ -3757,121 +2871,54 @@ export default function App() {
             <span>رفيقك اليومي في الصلاة والعادات الصالحة</span>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
-            <button type="button" onClick={() => handleNavigate('prayer-guide', { prayerGuideTab: 'steps' })} className="hover:underline">
-              تعليم الصلاة
-            </button>
-            <button type="button" onClick={() => handleNavigate('prayer-guide', { prayerGuideTab: 'qibla' })} className="hover:underline">
-              اتجاه القبلة
-            </button>
-            <button type="button" onClick={() => handleNavigate('habits', { habitsTab: 'prayers' })} className="hover:underline">
-              متابعة الصلوات
-            </button>
-            <button type="button" onClick={() => handleNavigate('habits', { habitsTab: 'zakat' })} className="hover:underline">
-              حاسبة الزكاة
-            </button>
-            <button type="button" onClick={() => handleNavigate('mushaf')} className="hover:underline">
-              المصحف
-            </button>
-            <button type="button" onClick={() => handleNavigate('hadith-adhkar', { hadithTab: 'hadith' })} className="hover:underline">
-              الأحاديث
-            </button>
-            <button type="button" onClick={() => handleNavigate('hadith-adhkar', { hadithTab: 'hisn' })} className="hover:underline">
-              حصن المسلم والأذكار
-            </button>
-            <button type="button" onClick={() => handleNavigate('hadith-adhkar', { hadithTab: 'asma' })} className="hover:underline">
-              أسماء الله الحسنى
-            </button>
-            <button type="button" onClick={() => handleNavigate('hadith-adhkar', { hadithTab: 'ruqyah' })} className="hover:underline">
-              الرقية الشرعية
-            </button>
-            <button type="button" onClick={() => handleNavigate('habits', { habitsTab: 'friday' })} className="hover:underline">
-              يوم الجمعة
-            </button>
-            <button type="button" onClick={() => handleNavigate('stories')} className="hover:underline">
-              القصص الدينية
-            </button>
-            <button type="button" onClick={() => handleNavigate('calendar', { calendarTab: 'ten-promised' })} className="hover:underline">
-              العشرة المبشرون
-            </button>
-            <button type="button" onClick={() => handleNavigate('calendar', { calendarTab: 'imams' })} className="hover:underline">
-              الأئمة الأربعة
-            </button>
-            <button type="button" onClick={() => handleNavigate('prayer-guide', { prayerGuideTab: 'umrah' })} className="hover:underline">
-              العمرة والطواف
-            </button>
-            <button type="button" onClick={() => handleNavigate('habits', { habitsTab: 'journal' })} className="hover:underline">
-              دفتر الدعاء
-            </button>
-            <button type="button" onClick={() => setSerenityOpen(true)} className="hover:underline">
-              غرفة السكينة
-            </button>
-            <button type="button" onClick={() => handleNavigate('ask-ai')} className="hover:underline font-medium text-[#14533C] dark:text-[#66C7A3]">
-              اسأل يقين
-            </button>
-            <button type="button" onClick={() => handleNavigate('mosques')} className="hover:underline">
-              مساجد قريبة
-            </button>
-            <button type="button" onClick={() => handleNavigate('radio')} className="hover:underline">
-              راديو القرآن
-            </button>
-            <button type="button" onClick={() => handleNavigate('tasbih')} className="hover:underline">
-              المسبحة الإلكترونية
-            </button>
-            <button type="button" onClick={() => handleNavigate('ramadan-quiz')} className="hover:underline">
-              مسابقة رمضان
-            </button>
-            <button type="button" onClick={() => handleNavigate('khatmah')} className="hover:underline">
-              تحدي الختمة
-            </button>
-            <button type="button" onClick={() => handleNavigate('learn')} className="hover:underline">
-              تعلّم القرآن
-            </button>
-            <button type="button" onClick={() => handleNavigate('nawawi')} className="hover:underline">
-              الأربعين النووية
-            </button>
-            <button type="button" onClick={() => handleNavigate('tools')} className="hover:underline">
-              الأدوات القرآنية
-            </button>
-            <button type="button" onClick={() => handleNavigate('quran-quiz')} className="hover:underline">
-              اختبار القرآن
-            </button>
-            <button type="button" onClick={() => handleNavigate('deceased')} className="hover:underline">
-              الدعاء للمتوفي
-            </button>
-            <button type="button" onClick={() => handleNavigate('widget')} className="hover:underline">
-              ويدجت الشاشة
-            </button>
+            <button type="button" onClick={() => handleNavigate('prayer-guide', { prayerGuideTab: 'steps' })} className="hover:underline">تعليم الصلاة</button>
+            <button type="button" onClick={() => handleNavigate('prayer-guide', { prayerGuideTab: 'qibla' })} className="hover:underline">اتجاه القبلة</button>
+            <button type="button" onClick={() => handleNavigate('habits', { habitsTab: 'prayers' })} className="hover:underline">متابعة الصلوات</button>
+            <button type="button" onClick={() => handleNavigate('habits', { habitsTab: 'zakat' })} className="hover:underline">حاسبة الزكاة</button>
+            <button type="button" onClick={() => handleNavigate('mushaf')} className="hover:underline">المصحف</button>
+            <button type="button" onClick={() => handleNavigate('hadith-adhkar', { hadithTab: 'hadith' })} className="hover:underline">الأحاديث</button>
+            <button type="button" onClick={() => handleNavigate('hadith-adhkar', { hadithTab: 'hisn' })} className="hover:underline">حصن المسلم والأذكار</button>
+            <button type="button" onClick={() => handleNavigate('hadith-adhkar', { hadithTab: 'asma' })} className="hover:underline">أسماء الله الحسنى</button>
+            <button type="button" onClick={() => handleNavigate('hadith-adhkar', { hadithTab: 'ruqyah' })} className="hover:underline">الرقية الشرعية</button>
+            <button type="button" onClick={() => handleNavigate('habits', { habitsTab: 'friday' })} className="hover:underline">يوم الجمعة</button>
+            <button type="button" onClick={() => handleNavigate('stories')} className="hover:underline">القصص الدينية</button>
+            <button type="button" onClick={() => handleNavigate('calendar', { calendarTab: 'ten-promised' })} className="hover:underline">العشرة المبشرون</button>
+            <button type="button" onClick={() => handleNavigate('calendar', { calendarTab: 'imams' })} className="hover:underline">الأئمة الأربعة</button>
+            <button type="button" onClick={() => handleNavigate('prayer-guide', { prayerGuideTab: 'umrah' })} className="hover:underline">العمرة والطواف</button>
+            <button type="button" onClick={() => handleNavigate('habits', { habitsTab: 'journal' })} className="hover:underline">دفتر الدعاء</button>
+            <button type="button" onClick={() => setSerenityOpen(true)} className="hover:underline">غرفة السكينة</button>
+            <button type="button" onClick={() => handleNavigate('ask-ai')} className="hover:underline font-medium text-[#14533C] dark:text-[#66C7A3]">اسأل يقين</button>
+            <button type="button" onClick={() => handleNavigate('mosques')} className="hover:underline">مساجد قريبة</button>
+            <button type="button" onClick={() => handleNavigate('radio')} className="hover:underline">راديو القرآن</button>
+            <button type="button" onClick={() => handleNavigate('tasbih')} className="hover:underline">المسبحة الإلكترونية</button>
+            <button type="button" onClick={() => handleNavigate('ramadan-quiz')} className="hover:underline">مسابقة رمضان</button>
+            <button type="button" onClick={() => handleNavigate('khatmah')} className="hover:underline">تحدي الختمة</button>
+            <button type="button" onClick={() => handleNavigate('learn')} className="hover:underline">تعلّم القرآن</button>
+            <button type="button" onClick={() => handleNavigate('nawawi')} className="hover:underline">الأربعين النووية</button>
+            <button type="button" onClick={() => handleNavigate('tools')} className="hover:underline">الأدوات القرآنية</button>
+            <button type="button" onClick={() => handleNavigate('quran-quiz')} className="hover:underline">اختبار القرآن</button>
+            <button type="button" onClick={() => handleNavigate('deceased')} className="hover:underline">الدعاء للمتوفي</button>
+            <button type="button" onClick={() => handleNavigate('widget')} className="hover:underline">ويدجت الشاشة</button>
           </div>
         </div>
 
-        {/* Bottom Legal & Sitemap Row */}
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-5 pt-4 border-t border-[#181A18]/8 dark:border-white/8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#6B6E68] dark:text-[#9CA5A0]">
           <div className="flex flex-wrap items-center justify-center gap-4">
-            <button type="button" onClick={() => handleNavigate('sitemap')} className="hover:underline font-medium">
-              خريطة الموقع
-            </button>
-            <button type="button" onClick={() => handleNavigate('privacy')} className="hover:underline font-medium">
-              الخصوصية
-            </button>
-            <button type="button" onClick={() => handleNavigate('terms')} className="hover:underline font-medium">
-              الشروط والأحكام
-            </button>
-            <button type="button" onClick={() => handleNavigate('contact')} className="hover:underline font-medium text-[#14533C] dark:text-[#66C7A3]">
-              تواصل معنا
-            </button>
+            <button type="button" onClick={() => handleNavigate('sitemap')} className="hover:underline font-medium">خريطة الموقع</button>
+            <button type="button" onClick={() => handleNavigate('privacy')} className="hover:underline font-medium">الخصوصية</button>
+            <button type="button" onClick={() => handleNavigate('terms')} className="hover:underline font-medium">الشروط والأحكام</button>
+            <button type="button" onClick={() => handleNavigate('contact')} className="hover:underline font-medium text-[#14533C] dark:text-[#66C7A3]">تواصل معنا</button>
           </div>
           <div>كل الحقوق محفوظة لموقع يقين / Yaqeen</div>
         </div>
       </footer>
 
-      {/* Standalone Separated Non-Profit Charity Notice at the very bottom */}
       <div className="yaqeen-bottom-notice max-w-4xl mx-auto px-4 sm:px-6 mt-10 mb-10">
         <div className="rounded-2xl bg-white dark:bg-[#111916] border border-[#14533C]/18 dark:border-[#66C7A3]/20 px-5 py-4 text-center text-xs sm:text-sm leading-7 text-[#3E4A44] dark:text-[#C5D1CB] shadow-sm">
           هذا الموقع لوجه الله، لا نضع إعلانات مدفوعة أو إعلانات تجارية لطرف ثالث، لا نقبل التبرعات بأي شكل من الأشكال، نرجو منكم الدعاء للقائمين على الموقع
         </div>
       </div>
 
-      {/* Persistent Bottom Audio Recitation Bar */}
       {currentTrack && (
         <div className="yaqeen-bottom-bar fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-[#101916]/95 backdrop-blur-md border-t border-[#181A18]/12 dark:border-white/12 px-4 py-3 shadow-lg">
           <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center gap-3">
@@ -3882,7 +2929,6 @@ export default function App() {
                   onClick={() => handleStepAyah(-1)}
                   className="w-8 h-8 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center shrink-0 text-[#3F433E] dark:text-[#DCE0DB]"
                   aria-label="الآية السابقة"
-                  title="الآية السابقة"
                 >
                   <SkipForward className="w-4 h-4" />
                 </button>
@@ -3893,13 +2939,7 @@ export default function App() {
                 className="w-10 h-10 rounded-full bg-[#14533C] text-white flex items-center justify-center shrink-0 hover:bg-[#0f422f]"
                 aria-label={isAudioLoading ? 'جارٍ التحميل' : isAudioPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
               >
-                {isAudioLoading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : isAudioPlaying ? (
-                  <Pause className="w-4 h-4" />
-                ) : (
-                  <Play className="w-4 h-4" />
-                )}
+                {isAudioLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : isAudioPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
               </button>
               {currentTrack.mode === 'ayah' && (
                 <button
@@ -3907,7 +2947,6 @@ export default function App() {
                   onClick={() => handleStepAyah(1)}
                   className="w-8 h-8 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center shrink-0 text-[#3F433E] dark:text-[#DCE0DB]"
                   aria-label="الآية التالية"
-                  title="الآية التالية"
                 >
                   <SkipBack className="w-4 h-4" />
                 </button>
@@ -3928,25 +2967,17 @@ export default function App() {
             </div>
 
             <div className="flex-1 w-full flex items-center gap-3">
-              <span className="text-xs text-[#6B6E68] tabular-nums w-11 text-center">
-                {formatSec(audioCurrentTime)}
-              </span>
+              <span className="text-xs text-[#6B6E68] tabular-nums w-11 text-center">{formatSec(audioCurrentTime)}</span>
               <input
                 type="range"
                 min={0}
                 max={Math.max(1, audioDuration)}
                 value={audioCurrentTime}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (audioRef.current) audioRef.current.currentTime = val;
-                  setAudioCurrentTime(val);
-                }}
+                onChange={(e) => handleSeekAudio(Number(e.target.value))}
                 className="flex-1 accent-[#14533C]"
                 aria-label="تقديم أو تأخير التلاوة"
               />
-              <span className="text-xs text-[#6B6E68] tabular-nums w-11 text-center">
-                {formatSec(audioDuration)}
-              </span>
+              <span className="text-xs text-[#6B6E68] tabular-nums w-11 text-center">{formatSec(audioDuration)}</span>
               <div className="hidden md:flex items-center gap-1.5 mr-2 shrink-0">
                 <Volume2 className="w-4 h-4 text-[#6B6E68]" />
                 <input
@@ -3968,12 +2999,9 @@ export default function App() {
                   type="button"
                   onClick={() => setRepeatAyah((v) => !v)}
                   className={`h-8 px-2.5 rounded-lg inline-flex items-center gap-1 text-xs font-medium transition-colors ${
-                    repeatAyah
-                      ? 'bg-[#14533C] text-white'
-                      : 'hover:bg-black/5 dark:hover:bg-white/10 text-[#575A55] dark:text-[#B4B9B3]'
+                    repeatAyah ? 'bg-[#14533C] text-white' : 'hover:bg-black/5 dark:hover:bg-white/10 text-[#575A55] dark:text-[#B4B9B3]'
                   }`}
                   aria-label="تكرار الآية"
-                  title="تكرار الآية للحفظ"
                 >
                   <Repeat className="w-3.5 h-3.5" />
                   <span className="hidden md:inline">تكرار</span>
@@ -3981,13 +3009,7 @@ export default function App() {
               )}
               <button
                 type="button"
-                onClick={() => {
-                  ayahQueueRef.current = null;
-                  audioRef.current?.pause();
-                  setIsAudioPlaying(false);
-                  setCurrentTrack(null);
-                  setAudioError(null);
-                }}
+                onClick={handleCloseAudioTrack}
                 className="w-8 h-8 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center shrink-0"
                 aria-label="إغلاق مشغل الصوت"
               >
@@ -3995,15 +3017,10 @@ export default function App() {
               </button>
             </div>
           </div>
-          {audioError && (
-            <p className="max-w-7xl mx-auto mt-1 text-xs text-amber-700 dark:text-amber-300 text-center">
-              {audioError}
-            </p>
-          )}
+          {audioError && <p className="max-w-7xl mx-auto mt-1 text-xs text-amber-700 dark:text-amber-300 text-center">{audioError}</p>}
         </div>
       )}
 
-      {/* Persistent Floating Background Radio Controller — visible while scrolling or leaving Radio page */}
       {radioStation && !currentTrack && (
         <div className="yaqeen-bottom-bar fixed bottom-0 inset-x-0 z-40 bg-[#0E281F]/96 text-white backdrop-blur-md border-t border-[#E2C27A]/35 px-4 py-3 shadow-2xl">
           <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
@@ -4014,19 +3031,9 @@ export default function App() {
                 className="w-10 h-10 rounded-full bg-[#E2C27A] text-[#111A16] flex items-center justify-center shrink-0 hover:bg-[#edd292]"
                 aria-label={radioStatus === 'playing' ? 'إيقاف مؤقت' : 'تشغيل الراديو'}
               >
-                {radioStatus === 'loading' ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : radioStatus === 'playing' ? (
-                  <Pause className="w-4 h-4" />
-                ) : (
-                  <Play className="w-4 h-4" />
-                )}
+                {radioStatus === 'loading' ? <Loader2 className="w-4 h-4 animate-spin" /> : radioStatus === 'playing' ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
               </button>
-              <button
-                type="button"
-                onClick={() => handleNavigate('radio')}
-                className="text-right min-w-0"
-              >
+              <button type="button" onClick={() => handleNavigate('radio')} className="text-right min-w-0">
                 <div className="text-sm font-semibold truncate flex items-center gap-2">
                   <Radio className="w-3.5 h-3.5 text-[#E2C27A] shrink-0" />
                   <span className="truncate">{radioStation.name}</span>
@@ -4066,12 +3073,7 @@ export default function App() {
                 className="w-24 sm:w-28 accent-[#E2C27A]"
                 aria-label="مستوى صوت الراديو"
               />
-              <button
-                type="button"
-                onClick={stopRadioPlayback}
-                className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center"
-                aria-label="إغلاق الراديو"
-              >
+              <button type="button" onClick={stopRadioPlayback} className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center" aria-label="إغلاق الراديو">
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -4079,17 +3081,11 @@ export default function App() {
         </div>
       )}
 
-      {/* Persistent Bottom Tawasheeh & Ibtihalat Mini-Player */}
       {tawasheehTrack && !currentTrack && !radioStation && (
         <div className="yaqeen-bottom-bar fixed bottom-0 inset-x-0 z-40 bg-[#0E281F]/96 text-white backdrop-blur-md border-t border-[#E2C27A]/35 px-4 py-3 shadow-2xl">
           <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5 min-w-0 flex-1">
-              <button
-                type="button"
-                onClick={() => handleStepTawasheeh(-1)}
-                className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center shrink-0"
-                aria-label="الابتهال السابق"
-              >
+              <button type="button" onClick={() => handleStepTawasheeh(-1)} className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center shrink-0" aria-label="الابتهال السابق">
                 <SkipForward className="w-4 h-4" />
               </button>
               <button
@@ -4098,27 +3094,12 @@ export default function App() {
                 className="w-10 h-10 rounded-full bg-[#E2C27A] text-[#111A16] flex items-center justify-center shrink-0 hover:bg-[#edd292]"
                 aria-label={tawasheehPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
               >
-                {tawasheehLoading ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : tawasheehPlaying ? (
-                  <Pause className="w-4 h-4" />
-                ) : (
-                  <Play className="w-4 h-4" />
-                )}
+                {tawasheehLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : tawasheehPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
               </button>
-              <button
-                type="button"
-                onClick={() => handleStepTawasheeh(1)}
-                className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center shrink-0"
-                aria-label="الابتهال التالي"
-              >
+              <button type="button" onClick={() => handleStepTawasheeh(1)} className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center shrink-0" aria-label="الابتهال التالي">
                 <SkipBack className="w-4 h-4" />
               </button>
-              <button
-                type="button"
-                onClick={() => handleNavigate('tawasheeh')}
-                className="text-right min-w-0 flex-1"
-              >
+              <button type="button" onClick={() => handleNavigate('tawasheeh')} className="text-right min-w-0 flex-1">
                 <div className="text-sm font-semibold truncate flex items-center gap-1.5">
                   <Headphones className="w-3.5 h-3.5 text-[#E2C27A] shrink-0" />
                   <span className="truncate">{tawasheehTrack.title}</span>
@@ -4129,16 +3110,12 @@ export default function App() {
                     </span>
                   )}
                 </div>
-                <div className="text-[11px] text-white/75 truncate">
-                  {tawasheehTrack.artistName}
-                </div>
+                <div className="text-[11px] text-white/75 truncate">{tawasheehTrack.artistName}</div>
               </button>
             </div>
 
             <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
-              <span className="text-[10px] tabular-nums text-white/75">
-                {formatTrackDuration(tawasheehCurrentTime)}
-              </span>
+              <span className="text-[10px] tabular-nums text-white/75">{formatTrackDuration(tawasheehCurrentTime)}</span>
               <input
                 type="range"
                 min={0}
@@ -4149,9 +3126,7 @@ export default function App() {
                 className="flex-1 sm:w-36 accent-[#E2C27A]"
                 aria-label="موضع التشغيل"
               />
-              <span className="text-[10px] tabular-nums text-white/75">
-                {formatTrackDuration(tawasheehDuration || tawasheehTrack.durationSec)}
-              </span>
+              <span className="text-[10px] tabular-nums text-white/75">{formatTrackDuration(tawasheehDuration || tawasheehTrack.durationSec)}</span>
               <button
                 type="button"
                 onClick={() => setTawasheehLoop((v) => !v)}
@@ -4159,50 +3134,18 @@ export default function App() {
                   tawasheehLoop ? 'bg-[#E2C27A] text-[#111A16]' : 'hover:bg-white/10 text-white/80'
                 }`}
                 aria-label="تكرار الابتهال"
-                title="تكرار الابتهال"
               >
                 <Repeat className="w-3.5 h-3.5" />
               </button>
-              <button
-                type="button"
-                onClick={handleCloseTawasheeh}
-                className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center shrink-0"
-                aria-label="إغلاق مشغل التواشيح"
-              >
+              <button type="button" onClick={handleCloseTawasheeh} className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center shrink-0" aria-label="إغلاق مشغل التواشيح">
                 <X className="w-4 h-4" />
               </button>
             </div>
           </div>
-          {tawasheehError && (
-            <p className="max-w-7xl mx-auto mt-1 text-xs text-amber-200 text-center">
-              {tawasheehError}
-            </p>
-          )}
+          {tawasheehError && <p className="max-w-7xl mx-auto mt-1 text-xs text-amber-200 text-center">{tawasheehError}</p>}
         </div>
       )}
 
-      {/* Hidden Live Adhan Audio Player */}
-      <audio
-        ref={adhanAudioRef}
-        preload="none"
-        onEnded={() => {
-          setAdhanBannerTitle(null);
-          if (notifSettings.postAdhanDuaEnabled) {
-            pushAlert(
-              'دعاء ما بعد الأذان',
-              'اللهم رب هذه الدعوة التامة والصلاة القائمة، آتِ محمداً الوسيلة والفضيلة، وابعثه مقاماً محموداً الذي وعدته.',
-              true
-            );
-          }
-        }}
-        onError={() => {
-          if (adhanBannerTitle) {
-            tryPlayNextRealAdhanUrl();
-          }
-        }}
-      />
-
-      {/* Settings & Notifications Drawer */}
       <NotificationsPanel
         isOpen={notifOpen}
         onClose={() => setNotifOpen(false)}
@@ -4212,11 +3155,7 @@ export default function App() {
         permission={notifPermission}
         onRequestPermission={handleRequestPermission}
         onTestNotification={() => {
-          void triggerBarTest(
-            'general',
-            'تنبيه تجريبي من يقين',
-            'الإشعارات والتنبيهات تصل الآن إلى شريط الموبايل مع الصوت والاهتزاز.'
-          );
+          void triggerBarTest('general', 'تنبيه تجريبي من يقين', 'الإشعارات والتنبيهات تصل الآن إلى شريط الموبايل مع الصوت والاهتزاز.');
         }}
         onTestSalawat={() => {
           const phrase = SALAWAT_PHRASES[Math.floor(Math.random() * SALAWAT_PHRASES.length)];
@@ -4232,14 +3171,7 @@ export default function App() {
         }}
         onTestAdhan={(voiceId) => {
           stopAdhanAudio();
-          if (audioRef.current && !audioRef.current.paused) {
-            audioRef.current.pause();
-            setIsAudioPlaying(false);
-          }
-          if (radioAudioRef.current && !radioAudioRef.current.paused) {
-            radioAudioRef.current.pause();
-            setRadioStatus('idle');
-          }
+          stopAllPlayersExcept('adhan');
           setNotifOpen(false);
           setAdhanVideo({
             open: true,
@@ -4262,12 +3194,8 @@ export default function App() {
         pushBusy={pushBusy}
         pushFeedback={pushFeedback}
         swStatus={swStatus}
-        onEnableBackgroundPush={() => {
-          void handleEnableBackgroundPush();
-        }}
-        onRescheduleNativePrayers={() =>
-          scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId)
-        }
+        onEnableBackgroundPush={() => void handleEnableBackgroundPush()}
+        onRescheduleNativePrayers={() => scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId)}
         onCheckUpdate={() => {
           try {
             window.dispatchEvent(new CustomEvent('yaqeen-check-update'));
@@ -4276,11 +3204,7 @@ export default function App() {
                 .getRegistrations()
                 .then((regs) => Promise.all(regs.map((r) => r.update())))
                 .then(() => {
-                  pushAlert(
-                    'فحص التحديثات',
-                    'تم فحص أحدث نسخة من «يقين». لو فيه تحديث جديد هينزل ويشتغل تلقائياً خلال ثوانٍ.',
-                    true
-                  );
+                  pushAlert('فحص التحديثات', 'تم فحص أحدث نسخة من «يقين». لو فيه تحديث جديد هينزل ويشتغل تلقائياً خلال ثوانٍ.', true);
                 })
                 .catch(() => undefined);
             } else {
@@ -4307,7 +3231,6 @@ export default function App() {
         onChangeHijriOffset={setHijriOffset}
       />
 
-      {/* Active Adhan Stop Banner */}
       {adhanBannerTitle && !adhanVideo?.open && (
         <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 rounded-2xl bg-[#14533C] text-white border border-[#E2C27A]/50 shadow-2xl px-5 py-3 flex items-center gap-4 animate-fade-in">
           <div className="text-sm font-semibold">يُرفع الآن: {adhanBannerTitle}</div>
@@ -4321,7 +3244,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Pending Speech / Autoplay-Blocked Direct Play Button */}
       {pendingSpeech && !adhanBannerTitle && !adhanVideo?.open && (
         <div
           dir="rtl"
@@ -4331,9 +3253,7 @@ export default function App() {
             <Volume2 className="w-5 h-5 shrink-0 text-[#E2C27A]" />
             <div className="min-w-0">
               <div className="text-sm font-bold truncate">{pendingSpeech.label}</div>
-              {pendingSpeech.text && (
-                <div className="text-xs text-white/85 truncate">{pendingSpeech.text}</div>
-              )}
+              {pendingSpeech.text && <div className="text-xs text-white/85 truncate">{pendingSpeech.text}</div>}
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -4356,7 +3276,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Full-Screen Cinematic Adhan & Post-Adhan Dua Video Overlay */}
       <AdhanVideoOverlay
         isOpen={Boolean(adhanVideo?.open)}
         label={adhanVideo?.label ?? 'أذان الصلاة'}
@@ -4373,28 +3292,9 @@ export default function App() {
         onClose={() => setAdhanVideo(null)}
       />
 
-      {/* Global Quick Search Modal (Ctrl+K) */}
-      <GlobalSearchModal
-        isOpen={searchOpen}
-        onClose={() => setSearchOpen(false)}
-        onNavigate={handleNavigate}
-      />
-
-      {/* Serenity Dhikr Sanctuary Modal */}
-      <SerenitySanctuaryModal
-        isOpen={serenityOpen}
-        onClose={() => setSerenityOpen(false)}
-      />
-
-      {/* Daily Verse & Dua Welcome Modal (once per day) */}
-      <DailyWelcomeModal
-        isOpen={dailyWelcomeOpen}
-        onClose={() => setDailyWelcomeOpen(false)}
-        now={now}
-        onOpenMushaf={() => handleNavigate('mushaf')}
-      />
-
-      {/* What's New Modal (auto-opens once when user loads a newer version) */}
+      <GlobalSearchModal isOpen={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={handleNavigate} />
+      <SerenitySanctuaryModal isOpen={serenityOpen} onClose={() => setSerenityOpen(false)} />
+      <DailyWelcomeModal isOpen={dailyWelcomeOpen} onClose={() => setDailyWelcomeOpen(false)} now={now} onOpenMushaf={() => handleNavigate('mushaf')} />
       <WhatsNewModal
         isOpen={whatsNewOpen && !dailyWelcomeOpen}
         onClose={closeWhatsNew}
@@ -4408,14 +3308,13 @@ export default function App() {
         }}
       />
 
-      {/* Optional In-App Floating Mini-Widget (click anywhere to advance) */}
       {floatingWidgetEnabled && (
         <aside
           aria-label="ويدجت يقين المصغر"
           onClick={() => setFloatingWidgetIdx((i) => i + 1)}
           title="اضغط للتبديل إلى المحتوى التالي"
           className={`fixed right-4 z-30 w-64 sm:w-72 rounded-2xl bg-[#0D271E]/94 text-white border border-[#E2C27A]/40 shadow-2xl backdrop-blur-md p-3.5 space-y-2 cursor-pointer select-none transition-transform active:scale-[0.98] ${
-            currentTrack || radioStation ? 'bottom-24' : 'bottom-5'
+            hasAnyActivePlayer ? 'bottom-24' : 'bottom-5'
           }`}
         >
           <div className="flex items-center justify-between gap-2 text-[10px] text-[#E2C27A]">
@@ -4446,26 +3345,10 @@ export default function App() {
               ))}
             </div>
             <div className="flex items-center gap-0.5 shrink-0">
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setFloatingWidgetIdx((i) => i + 1);
-                }}
-                className="p-1 rounded hover:bg-white/10"
-                title="تحديث"
-              >
+              <button type="button" onClick={(e) => { e.stopPropagation(); setFloatingWidgetIdx((i) => i + 1); }} className="p-1 rounded hover:bg-white/10" title="تحديث">
                 <RefreshCw className="w-3 h-3" />
               </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setFloatingWidgetEnabled(false);
-                }}
-                className="p-1 rounded hover:bg-white/10"
-                title="إخفاء الويدجت"
-              >
+              <button type="button" onClick={(e) => { e.stopPropagation(); setFloatingWidgetEnabled(false); }} className="p-1 rounded hover:bg-white/10" title="إخفاء الويدجت">
                 <X className="w-3 h-3" />
               </button>
             </div>
@@ -4521,9 +3404,6 @@ export default function App() {
         </aside>
       )}
 
-      {/* In-app floating notification boxes intentionally removed per user request — alerts go strictly to the OS notification bar & bell history drawer */}
-
-      {/* Interactive Notification Bar & History Drawer */}
       {notifBarOpen &&
         createPortal(
           <div
@@ -4540,16 +3420,9 @@ export default function App() {
               <div className="px-5 py-4 border-b border-[#181A18]/10 dark:border-white/10 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <Bell className="w-5 h-5 text-[#14533C] dark:text-[#66C7A3]" />
-                  <h2 className="text-base font-bold text-[#181A18] dark:text-[#F2EFE9]">
-                    شريط الإشعارات التفاعلي
-                  </h2>
+                  <h2 className="text-base font-bold text-[#181A18] dark:text-[#F2EFE9]">شريط الإشعارات التفاعلي</h2>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setNotifBarOpen(false)}
-                  className="w-9 h-9 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center"
-                  aria-label="إغلاق"
-                >
+                <button type="button" onClick={() => setNotifBarOpen(false)} className="w-9 h-9 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center" aria-label="إغلاق">
                   <X className="w-4 h-4" />
                 </button>
               </div>
@@ -4627,9 +3500,7 @@ export default function App() {
                       className="rounded-2xl bg-white dark:bg-[#141E1A] border border-[#181A18]/10 dark:border-white/10 p-4 space-y-2"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <p className="text-sm font-bold text-[#14533C] dark:text-[#66C7A3]">
-                          {item.title}
-                        </p>
+                        <p className="text-sm font-bold text-[#14533C] dark:text-[#66C7A3]">{item.title}</p>
                         <span className="text-[10px] text-[#6B6E68] dark:text-[#9CA5A0] shrink-0 tabular-nums">
                           {new Date(item.timestamp).toLocaleTimeString('ar-EG', {
                             hour: '2-digit',
@@ -4637,15 +3508,14 @@ export default function App() {
                           })}
                         </span>
                       </div>
-                      <p className="text-xs text-[#3F433E] dark:text-[#C5CBC6] leading-relaxed">
-                        {item.body}
-                      </p>
+                      <p className="text-xs text-[#3F433E] dark:text-[#C5CBC6] leading-relaxed">{item.body}</p>
                       <div className="flex flex-wrap gap-1.5 pt-1">
                         {item.kind === 'adhan' && (
                           <button
                             type="button"
                             onClick={() => {
                               setNotifBarOpen(false);
+                              playAdhanAudio(item.voiceId || notifSettings.adhanVoiceId, item.label || item.title);
                               setAdhanVideo({
                                 open: true,
                                 label: item.label || item.title,
@@ -4660,11 +3530,7 @@ export default function App() {
                           </button>
                         )}
                         {item.kind === 'salawat' && (
-                          <button
-                            type="button"
-                            onClick={() => setSalawatCount((c) => c + 1)}
-                            className="px-3 py-1 rounded-lg bg-[#14533C] text-white text-[11px] font-semibold"
-                          >
+                          <button type="button" onClick={() => setSalawatCount((c) => c + 1)} className="px-3 py-1 rounded-lg bg-[#14533C] text-white text-[11px] font-semibold">
                             صلّيت ﷺ (+١)
                           </button>
                         )}
