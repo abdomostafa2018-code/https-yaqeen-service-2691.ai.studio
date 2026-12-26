@@ -1,275 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import type {
-  AudioTrackState,
-  NotificationSettings,
-  QuranAyah,
-  RadioStation,
-  ReciterInfo,
-} from '../types';
-import {
-  buildAyahAudioUrl,
-  buildSurahAudioUrl,
-  RECITERS,
-  resolveRealSurahNumber,
-} from '../data/quranData';
-import { ADHAN_VOICES } from '../data/adhanVoices';
-import {
-  getCachedAudioObjectUrl,
-  stopAllAppAudio,
-  toAudioProxyUrl,
-  YA_STOP_AUDIO_EVENT,
-} from '../utils/audioSpeech';
-import {
-  TAWASHEEH_TRACKS,
-  type TawasheehTrack,
-} from '../data/tawasheehData';
-import {
-  getOfflineTawasheehBlobUrl,
-  listOfflineTawasheeh,
-  type OfflineTrackMeta,
-} from '../utils/tawasheehOffline';
-
-interface UseAppAudioParams {
-  notifSettingsRef: { current: NotificationSettings };
-  selectedReciterId: string;
-  onSelectReciterId: (id: string) => void;
-  onPostAdhanDua?: () => void;
-}
-
-function revokeObjectUrlSafe(ref: { current: string | null }) {
-  if (!ref.current) return;
-  try {
-    URL.revokeObjectURL(ref.current);
-  } catch {
-    // ignore
-  }
-  ref.current = null;
-}
-
-function stopAudioElement(el: HTMLAudioElement | null, clearSrc = false) {
-  if (!el) return;
-  try {
-    el.pause();
-    if (clearSrc) {
-      el.removeAttribute('src');
-      el.load();
-    }
-  } catch {
-    // ignore
-  }
-}
-
-export function useAppAudio({
-  notifSettingsRef,
-  selectedReciterId,
-  onSelectReciterId,
-  onPostAdhanDua,
-}: UseAppAudioParams) {
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const radioAudioRef = useRef<HTMLAudioElement | null>(null);
-  const radioStreamIdxRef = useRef(0);
-
-  const tawasheehAudioRef = useRef<HTMLAudioElement | null>(null);
-  const tawasheehBlobUrlRef = useRef<string | null>(null);
-  const tawasheehAttemptRef = useRef<{ trackId: string; candidates: string[]; idx: number } | null>(null);
-
-  const adhanAudioRef = useRef<HTMLAudioElement | null>(null);
-  const adhanAttemptRef = useRef<{
-    voiceId: NotificationSettings['adhanVoiceId'];
-    label: string;
-    idx: number;
-  } | null>(null);
-  const adhanBlobRef = useRef<string | null>(null);
-
-  const activeQuranBlobRef = useRef<string | null>(null);
-  const surahPlaybackRef = useRef<{ rawUrl: string; candidates: string[]; idx: number } | null>(null);
-  const speechAudioRef = useRef<HTMLAudioElement | null>(null);
-  const speechTimeoutRef = useRef<number | null>(null);
-
-  const [currentTrack, setCurrentTrack] = useState<AudioTrackState | null>(null);
-  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
-  const [isAudioLoading, setIsAudioLoading] = useState(false);
-  const [audioCurrentTime, setAudioCurrentTime] = useState(0);
-  const [audioDuration, setAudioDuration] = useState(0);
-  const [audioError, setAudioError] = useState<string | null>(null);
-  const [globalVolume, setGlobalVolume] = useState<number>(0.9);
-  const [repeatAyah, setRepeatAyah] = useState(false);
-  const repeatAyahRef = useRef(false);
-  repeatAyahRef.current = repeatAyah;
-
-  const [radioStation, setRadioStation] = useState<RadioStation | null>(null);
-  const [radioStatus, setRadioStatus] = useState<'idle' | 'loading' | 'playing' | 'error'>('idle');
-  const [radioErrorMsg, setRadioErrorMsg] = useState<string | null>(null);
-  const [radioVolume, setRadioVolume] = useState<number>(0.85);
-  const [radioMuted, setRadioMuted] = useState(false);
-
-  const [tawasheehTrack, setTawasheehTrack] = useState<TawasheehTrack | null>(null);
-  const [tawasheehQueue, setTawasheehQueue] = useState<TawasheehTrack[]>(TAWASHEEH_TRACKS);
-  const [tawasheehPlaying, setTawasheehPlaying] = useState(false);
-  const [tawasheehLoading, setTawasheehLoading] = useState(false);
-  const [tawasheehError, setTawasheehError] = useState<string | null>(null);
-  const [tawasheehCurrentTime, setTawasheehCurrentTime] = useState(0);
-  const [tawasheehDuration, setTawasheehDuration] = useState(0);
-  const [tawasheehLoop, setTawasheehLoop] = useState(false);
-  const [tawasheehOfflineMap, setTawasheehOfflineMap] = useState<Record<string, OfflineTrackMeta>>({});
-  const tawasheehLoopRef = useRef(false);
-  tawasheehLoopRef.current = tawasheehLoop;
-
-  const [adhanBannerTitle, setAdhanBannerTitle] = useState<string | null>(null);
-
-  const ayahQueueRef = useRef<{
-    reciter: ReciterInfo;
-    surahNumber: number;
-    surahName: string;
-    ayahs: QuranAyah[];
-    currentIndex: number;
-    usedFallback: boolean;
-    usedProxy: boolean;
-  } | null>(null);
-
-  const clearSpeechAudio = useCallback(() => {
-    if (speechTimeoutRef.current !== null) {
-      window.clearTimeout(speechTimeoutRef.current);
-      speechTimeoutRef.current = null;
-    }
-    const el = speechAudioRef.current;
-    if (el) {
-      el.onended = null;
-      el.onerror = null;
-      stopAudioElement(el, true);
-      speechAudioRef.current = null;
-    }
-  }, []);
-
-  const stopAllPlayersExcept = useCallback(
-    (keep: 'quran' | 'radio' | 'tawasheeh' | 'adhan' | 'none') => {
-      if (keep !== 'quran') {
-        stopAudioElement(audioRef.current);
-        setIsAudioPlaying(false);
-      }
-      if (keep !== 'radio') {
-        stopAudioElement(radioAudioRef.current);
-        setRadioStatus('idle');
-      }
-      if (keep !== 'tawasheeh') {
-        stopAudioElement(tawasheehAudioRef.current);
-        setTawasheehPlaying(false);
-      }
-      if (keep !== 'adhan') {
-        stopAudioElement(adhanAudioRef.current);
-        adhanAttemptRef.current = null;
-        setAdhanBannerTitle(null);
-      }
-      clearSpeechAudio();
-    },
-    [clearSpeechAudio]
-  );
-
-  const stopAdhanAudio = useCallback(() => {
-    stopAudioElement(adhanAudioRef.current);
-    adhanAttemptRef.current = null;
-    setAdhanBannerTitle(null);
-  }, []);
-
-  const buildAdhanCandidates = (voiceId: NotificationSettings['adhanVoiceId']) => {
-    const voice = ADHAN_VOICES.find((v) => v.id === voiceId) ?? ADHAN_VOICES[0];
-    const out: string[] = [];
-    for (const u of [voice.url, ...(voice.fallbackUrls ?? [])]) {
-      if (!u) continue;
-      if (!out.includes(u)) out.push(u);
-      const proxied = toAudioProxyUrl(u);
-      if (!out.includes(proxied)) out.push(proxied);
-    }
-    return { voice, candidates: out };
-  };
-
-  const tryPlayNextRealAdhanUrl = useCallback(() => {
-    const attempt = adhanAttemptRef.current;
-    const audio = adhanAudioRef.current;
-    if (!attempt || !audio) return false;
-    const { candidates } = buildAdhanCandidates(attempt.voiceId);
-    const nextIdx = attempt.idx + 1;
-    if (nextIdx >= candidates.length) {
-      setAdhanBannerTitle(null);
-      adhanAttemptRef.current = null;
-      return false;
-    }
-    attempt.idx = nextIdx;
-    audio.src = candidates[nextIdx];
-    audio.volume = notifSettingsRef.current.adhanVolume;
-    audio.load();
-    audio.play().catch(() => {
-      tryPlayNextRealAdhanUrl();
-    });
-    return true;
-  }, [notifSettingsRef]);
-
-  const playAyahAtIndex = useCallback(
-    (index: number, useFallback = false, useProxy = false) => {
-      const queue = ayahQueueRef.current;
-      const audio = audioRef.current;
-      if (!queue || !audio) return;
-      if (index < 0 || index >= queue.ayahs.length) {
-        setIsAudioPlaying(false);
-        return;
-      }
-
-      const ayah = queue.ayahs[index];
-      const rawUrl = buildAyahAudioUrl(queue.reciter, queue.surahNumber, ayah.numberInSurah, useFallback);
-      if (!rawUrl) {
-        setIsAudioPlaying(false);
-        setAudioError('هذا القارئ يدعم بث السور كاملة فقط — اختر قارئاً يدعم تلاوة الآيات.');
-        return;
-      }
-      const url = useProxy ? toAudioProxyUrl(rawUrl) : rawUrl;
-
-      queue.currentIndex = index;
-      queue.usedFallback = useFallback;
-      queue.usedProxy = useProxy;
-      surahPlaybackRef.current = null;
-      setAudioError(null);
-      setAudioCurrentTime(0);
-      setAudioDuration(0);
-      setCurrentTrack({
-        reciterId: queue.reciter.id,
-        reciterName: queue.reciter.name,
-        surahNumber: queue.surahNumber,
-        realSurahNumber: resolveRealSurahNumber(queue.surahNumber),
-        surahName: queue.surahName,
-        url: rawUrl,
-        mode: 'ayah',
-        ayahNumber: ayah.numberInSurah,
-        ayahText: ayah.text,
-      });
-
-      audio.src = url;
-      audio.load();
-      audio
-        .play()
-        .then(() => setIsAudioPlaying(true))
-        .catch((err) => {
-          if (err?.name === 'AbortError') return;
-          if (!useProxy) {
-            playAyahAtIndex(index, useFallback, true);
-            return;
-          }
-          if (!useFallback && queue.reciter.everyAyahFallbackFolder) {
-            playAyahAtIndex(index, true, false);
-            return;
-          }
-          setIsAudioPlaying(false);
-          setAudioError('تعذّر تشغيل صوت الآية الآن (تأكد من الاتصال بالإنترنت للبث الصوتي).');
-        });
-    },
-    []
-  );
-
-  const handlePlayTrack = useCallback(
-    (reciter: ReciterInfo, surahNumber: number, surahName: string) => {
-      stopAllAppAudio('global-audio');
-      stopAllPlayersExcept('quran');
-      ayahQueueRef.current = null;
-      const rawUrl = buildSurahAudioUrl(reciter, surahNumber);
+١= buildSurahAudioUrl(reciter, surahNumber);
       const paddedSurah = String(resolveRealSurahNumber(surahNumber)).padStart(3, '0');
       const isObada = reciter.id === 'muhammad-obada' || rawUrl.includes('mohammed-abada');
 
@@ -422,6 +151,14 @@ export function useAppAudio({
         .catch(() => setAudioError('تعذّر تشغيل البث الصوتي الآن.'));
     }
   }, [currentTrack, isAudioPlaying, stopAllPlayersExcept]);
+
+  const handleSeekAudio = useCallback((sec: number) => {
+    const audio = audioRef.current;
+    if (!audio || !Number.isFinite(sec)) return;
+    const nextSec = Math.max(0, sec);
+    audio.currentTime = nextSec;
+    setAudioCurrentTime(nextSec);
+  }, []);
 
   const handleCloseAudioTrack = useCallback(() => {
     ayahQueueRef.current = null;
@@ -748,31 +485,78 @@ export function useAppAudio({
   }, [playAyahAtIndex]);
 
   useEffect(() => {
-    if (!tawasheehTrack || typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     try {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: tawasheehTrack.title,
-        artist: tawasheehTrack.artistName,
-        album: 'يقين — تواشيح وابتهالات',
-        artwork: [
-          { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
-          { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
-        ],
-      });
-      navigator.mediaSession.playbackState = tawasheehPlaying ? 'playing' : 'paused';
-      navigator.mediaSession.setActionHandler('play', () => {
-        tawasheehAudioRef.current?.play().catch(() => undefined);
-      });
-      navigator.mediaSession.setActionHandler('pause', () => {
-        tawasheehAudioRef.current?.pause();
-      });
-      navigator.mediaSession.setActionHandler('previoustrack', () => handleStepTawasheeh(-1));
-      navigator.mediaSession.setActionHandler('nexttrack', () => handleStepTawasheeh(1));
-      navigator.mediaSession.setActionHandler('stop', () => handleCloseTawasheeh());
+      if (tawasheehTrack) {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: tawasheehTrack.title,
+          artist: tawasheehTrack.artistName,
+          album: 'يقين — تواشيح وابتهالات',
+          artwork: [
+            { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+            { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+          ],
+        });
+        navigator.mediaSession.playbackState = tawasheehPlaying ? 'playing' : 'paused';
+        navigator.mediaSession.setActionHandler('play', () => {
+          tawasheehAudioRef.current?.play().catch(() => undefined);
+        });
+        navigator.mediaSession.setActionHandler('pause', () => {
+          tawasheehAudioRef.current?.pause();
+        });
+        navigator.mediaSession.setActionHandler('previoustrack', () => handleStepTawasheeh(-1));
+        navigator.mediaSession.setActionHandler('nexttrack', () => handleStepTawasheeh(1));
+        navigator.mediaSession.setActionHandler('stop', () => handleCloseTawasheeh());
+        return;
+      }
+      if (currentTrack) {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: `${currentTrack.surahName}${currentTrack.ayahNumber ? ` — آية ${currentTrack.ayahNumber}` : ''}`,
+          artist: currentTrack.reciterName,
+          album: 'يقين — القرآن الكريم',
+          artwork: [
+            { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+            { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+          ],
+        });
+        navigator.mediaSession.playbackState = isAudioPlaying ? 'playing' : 'paused';
+        navigator.mediaSession.setActionHandler('play', () => handleToggleAudioPlay());
+        navigator.mediaSession.setActionHandler('pause', () => handleToggleAudioPlay());
+        navigator.mediaSession.setActionHandler('stop', () => handleCloseAudioTrack());
+        return;
+      }
+      if (radioStation) {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: radioStation.name,
+          artist: 'بث مباشر',
+          album: 'يقين — إذاعة القرآن',
+          artwork: [
+            { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' },
+            { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+          ],
+        });
+        navigator.mediaSession.playbackState = radioStatus === 'playing' ? 'playing' : 'paused';
+        navigator.mediaSession.setActionHandler('play', () => handleToggleRadioStation(radioStation));
+        navigator.mediaSession.setActionHandler('pause', () => handleToggleRadioStation(radioStation));
+        navigator.mediaSession.setActionHandler('stop', () => stopRadioPlayback());
+      }
     } catch {
       // ignore
     }
-  }, [handleCloseTawasheeh, handleStepTawasheeh, tawasheehPlaying, tawasheehTrack]);
+  }, [
+    currentTrack,
+    handleCloseAudioTrack,
+    handleCloseTawasheeh,
+    handleStepTawasheeh,
+    handleToggleAudioPlay,
+    handleToggleRadioStation,
+    isAudioPlaying,
+    radioStation,
+    radioStatus,
+    stopRadioPlayback,
+    tawasheehPlaying,
+    tawasheehTrack,
+  ]);
 
   useEffect(() => {
     const onStopOtherAudio = (e: Event) => {
@@ -801,7 +585,6 @@ export function useAppAudio({
     return () => {
       revokeObjectUrlSafe(tawasheehBlobUrlRef);
       revokeObjectUrlSafe(activeQuranBlobRef);
-      revokeObjectUrlSafe(adhanBlobRef);
       stopAudioElement(audioRef.current, true);
       stopAudioElement(radioAudioRef.current, true);
       stopAudioElement(tawasheehAudioRef.current, true);
@@ -859,11 +642,13 @@ export function useAppAudio({
     clearSpeechAudio,
     stopAllPlayersExcept,
     stopAdhanAudio,
+    playAdhanAudio,
     tryPlayNextRealAdhanUrl,
     handlePlayTrack,
     handlePlayAyahQueue,
     handleStepAyah,
     handleToggleAudioPlay,
+    handleSeekAudio,
     handleCloseAudioTrack,
     startRadioStream,
     handleToggleRadioStation,
